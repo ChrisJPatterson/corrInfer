@@ -1,0 +1,29 @@
+Package: corrInfer
+Type: Package
+Title: Statistical Inference for Correlation Coefficients Across
+        Variable Types
+Version: 0.25.9
+Date: 2026-06-10
+Authors@R: person(
+    given   = "Chris",
+    family  = "Patterson",
+    role    = c("aut", "cre"),
+    email   = "patterson@usc.edu",
+    comment = c(affiliation = "University of Southern California, Imaging Genomics Center"))
+Description: A unified framework for point estimation, confidence intervals,
+    hypothesis testing, power analysis, and paired or independent comparison of
+    32 correlation and association measures spanning nominal, ordinal,
+    continuous, latent, agreement, nonparametric, and survival families.
+License: MIT + file LICENSE
+Encoding: UTF-8
+RoxygenNote: 7.3.1
+Depends: R (>= 4.1.0)
+Imports: stats, utils, methods
+Suggests: generics, digest, testthat (>= 3.0.0), knitr, rmarkdown
+URL: https://github.com/chrisp-igc/corrInfer
+BugReports: https://github.com/chrisp-igc/corrInfer/issues
+NeedsCompilation: no
+Packaged: 2026-06-11 05:35:56 UTC; root
+Author: Chris Patterson [aut, cre] (University of Southern California, Imaging
+    Genomics Center)
+Maintainer: Chris Patterson <patterson@usc.edu>

@@ -1,0 +1,129 @@
+# NAMESPACE for corrInfer 0.25.9
+
+# ── Generics defined in corrInfer ─────────────────────────────────────────────
+export(corr)
+export(ci)
+export(test)
+export(compare)
+export(breakdown)
+export(power)
+export(size)
+export(tidy)
+export(glance)
+export(recompute_ci)
+export(new_corr_fit)
+export(new_corr_diff)
+export(corr_homogeneity)
+export(check_assumptions)
+export(validate_data)
+
+# ── Measure-specific functions ────────────────────────────────────────────────
+export(corr_mcc)
+export(corr_cramers_v)
+export(corr_kappa)
+export(corr_gk_lambda)
+export(corr_gk_tau)
+export(corr_gk_gamma)
+export(corr_theil_u)
+export(corr_yule_q)
+export(corr_yule_y)
+export(corr_tau_b)
+export(corr_tau_c)
+export(corr_somers_d)
+export(corr_spearman)
+export(corr_tetrachoric)
+export(corr_polychoric)
+export(corr_polyserial)
+export(corr_point_biserial)
+export(corr_biserial)
+export(corr_rank_biserial)
+export(corr_eta)
+export(corr_pearson)
+export(corr_partial)
+export(corr_semi_partial)
+export(corr_icc)
+export(corr_ccc)
+export(corr_blomqvist)
+export(corr_hoeffding)
+export(corr_dcor)
+export(corr_auc)
+export(corr_harrell)
+export(corr_uno)
+
+# ── Power / size / multicompare ───────────────────────────────────────────────
+export(power_mcc)
+export(size_mcc)
+export(power_curve)
+export(mcc_power)
+export(mcc_sample_size)
+export(compare_fit_list)
+export(compare_list)
+export(compare_mcc)
+export(vcov_profile)
+export(suggest_method)
+
+# ── Backward-compat ───────────────────────────────────────────────────────────
+
+# ── S3 methods: corr_fit ──────────────────────────────────────────────────────
+S3method(ci,        corr_fit)
+S3method(test,      corr_fit)
+S3method(compare,   corr_fit)
+S3method(breakdown, corr_fit)
+S3method(power,     corr_fit)
+S3method(size,      corr_fit)
+S3method(tidy,      corr_fit)
+S3method(glance,    corr_fit)
+S3method(print,     corr_fit)
+S3method(summary,   corr_fit)
+S3method(confint,   corr_fit)
+S3method(vcov,      corr_fit)
+
+# ── S3 methods: corr_diff ─────────────────────────────────────────────────────
+S3method(print, corr_diff)
+S3method(tidy,  corr_diff)
+
+# ── S3 methods: corr_profile / breakdown ─────────────────────────────────────
+S3method(print,   corr_profile)
+S3method(summary, corr_profile)
+S3method(tidy,    corr_profile)
+S3method(vcov,    corr_profile)
+S3method(compare, corr_profile)
+S3method(plot,    corr_profile)
+
+# ── S3 methods: corr_profile_diff ────────────────────────────────────────────
+S3method(print, corr_profile_diff)
+
+# ── S3 methods: corr_compare_list ────────────────────────────────────────────
+S3method(print,   corr_compare_list)
+S3method(tidy,    corr_compare_list)
+S3method(summary, corr_compare_list)
+
+# ── S3 methods: corr_power / corr_size / corr_test / corr_power_curve ────────
+S3method(print, corr_power)
+S3method(print, corr_size)
+S3method(print, corr_test)
+S3method(print, corr_power_curve)
+S3method(tidy,  corr_power)
+S3method(tidy,  corr_size)
+S3method(tidy,  corr_test)
+
+# ── S3 methods: corr_homogeneity ─────────────────────────────────────────────
+S3method(print, corr_homogeneity)
+S3method(tidy,  corr_homogeneity)
+
+# ── S3 methods: corr_assumptions ─────────────────────────────────────────────
+S3method(check_assumptions, corr_fit)
+S3method(print,  corr_assumptions)
+S3method(format, corr_assumptions)
+
+
+# ── Imports ───────────────────────────────────────────────────────────────────
+importFrom(stats, qnorm, pnorm, qt, pt, qf, pf, qchisq, pchisq,
+           cor, cov, var, sd, median, quantile, weighted.mean,
+           lm, residuals, fitted, coef, vcov,
+           optimize, uniroot, integrate,
+           rnorm, rbinom, rexp, rweibull,
+           chisq.test, complete.cases, na.omit, terms,
+           shapiro.test, bartlett.test, lm.fit)
+importFrom(utils, tail, head)
+importFrom(methods, is, new, isGeneric, existsMethod)

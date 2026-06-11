@@ -1,0 +1,520 @@
+# Title:  corrInfer \u2014 Inference Layer (ci, test, summary improvements)
+# Session: 1.3
+# Author: Chris Patterson
+# Institution: University of Southern California, Imaging Genomics Center (IGC)
+# Date: 2026-05-19
+# -----------------------------------------------------------------------------
+# Replaces the #6/#8 stubs from corrInfer_core.R with production-quality
+# implementations. Source AFTER corrInfer_core.R and corrInfer_mcc.R.
+#
+# Key additions over session 1.1:
+#   \u2022 recompute_ci()     \u2014 derives CI at any level from stored sufficient stats
+#   \u2022 ci.corr_fit()      \u2014 rewritten; handles bootstrap level mismatch,
+#                          boundary guards (|est|=1), recompute path
+#   \u2022 print.corr_fit()   \u2014 adds input format badge, n_boot line
+#   \u2022 summary.corr_fit() \u2014 adds diagnostics, class balance, suggest_method
+#   \u2022 test.corr_fit()    \u2014 adds SE-available guard for bootstrap fits,
+#                          reports both SE and z_se for Hawkins
+#   \u2022 vcov.corr_fit()    \u2014 corrects back-transform: SE_orig \u2248 z_se\u00b7(1\u2212\u03c6\u00b2)
+#
+# -- Sections -----------------------------------------------------------------
+#   #1  recompute_ci()         \u2014 level-safe CI from stored quantities
+#   #2  ci.corr_fit()          \u2014 production routing with all edge cases
+#   #3  test.corr_fit()        \u2014 Wald test, handles all method types
+#   #4  print.corr_fit()       \u2014 enhanced with format badge and n_boot
+#   #5  summary.corr_fit()     \u2014 full diagnostic output
+#   #6  vcov.corr_fit()        \u2014 corrected back-transform
+# -----------------------------------------------------------------------------
+
+
+## == #1  recompute_ci() =======================================================
+
+#' Recompute a CI at any confidence level from stored sufficient statistics
+#'
+#' Derives CI bounds from the quantities stored in a \code{corr_fit} object,
+#' allowing the confidence level to differ from the level used at fit time.
+#' No data re-access required for \code{method = "Fisher"}, \code{"Hawkins"},
+#' or \code{"simple"}.
+#'
+#' For \code{method = "bootstrap"}, bounds were stored at fit-time alpha only.
+#' A Gaussian approximation using the stored SE is used when the requested
+#' level differs; a warning is issued.
+#'
+#' @param fit     A \code{corr_fit} object
+#' @param level   Confidence level (default 0.95)
+#' @param scale   \code{NULL} (default) uses the transform stored in
+#'                \code{.z_transform}: \code{"atanh"} for (-1,1)-bounded
+#'                measures, \code{"logit"} for (0,1)-bounded measures.
+#'                Override with \code{"atanh"}, \code{"logit"}, \code{"MT"},
+#'                or \code{"none"} (symmetric on original scale).
+#'                \code{"Fisher"} and \code{"simple"} are accepted as
+#'                deprecated aliases for \code{"atanh"} and \code{"none"}.
+#' @return Named numeric vector with elements \code{lower} and \code{upper}
+#' @keywords internal
+#' @export
+recompute_ci <- function(fit, level = 0.95,
+                         scale = NULL) {
+    .check_corr_fit(fit, "recompute_ci()")
+    # scale: NULL/NA = use stored .z_transform; "Fisher"/"atanh"/"logit"/"simple"/"none" = override
+    alpha <- 1 - level
+    za2   <- qnorm(1 - alpha / 2)
+    est   <- fit$.estimate
+
+    if (is.na(est)) {
+        warning("recompute_ci: estimate is NA; returning NA bounds.", call. = FALSE)
+        return(c(lower = NA_real_, upper = NA_real_))
+    }
+
+    has_z   <- !is.na(fit$.z_se) && fit$.z_se > 0
+    has_se  <- !is.na(fit$.se)   && fit$.se   > 0
+    is_boot <- isTRUE(fit$.method == "bootstrap")
+
+    # Effective transform: read from fit, allow scale override
+    zt <- fit$.z_transform %||% "none"
+    if (!is.null(scale) && !is.na(scale) && length(scale) > 0) {
+        if (scale == "Fisher" || scale == "atanh") zt <- "atanh"
+        if (scale == "logit")                      zt <- "logit"
+        if (scale == "simple" || scale == "none")  zt <- "none"
+    }
+
+    # -- Bootstrap: stored bounds at fit-time alpha ----------------------------
+    if (is_boot) {
+        stored_alpha <- fit$.alpha %||% 0.05
+        if (isTRUE(all.equal(alpha, stored_alpha)))
+            return(c(lower = unname(fit$.ci_lower), upper = unname(fit$.ci_upper)))
+        if (has_se) {
+            warning(
+                "recompute_ci: bootstrap CI stored at alpha = ", stored_alpha,
+                " but level = ", level, " requested.\n",
+                "  Using stored SE with transform = '", zt, "' as fallback.\n",
+                "  Refit with method = 'delta' or 'Hawkins' for exact level control.",
+                call. = FALSE
+            )
+            ci <- .apply_transform_ci(est, fit$.se, fit$.z_se, zt, alpha,
+                                       fit$.ha %||% "two-sided")
+            return(c(lower = ci$lower, upper = ci$upper))
+        }
+        stop(
+            "recompute_ci: bootstrap fit has no SE stored and level differs ",
+            "from fit-time alpha (", stored_alpha, ").\n",
+            "  Refit with method = 'delta' or 'Hawkins' to change the CI level.",
+            call. = FALSE
+        )
+    }
+
+    # -- Boundary guard --------------------------------------------------------
+    at_boundary <- !is.na(est) && abs(est) >= 1 - .Machine$double.eps^0.5
+    if (at_boundary && zt %in% c("atanh", "logit")) {
+        code <- if (zt == "atanh") "D1_atanh_boundary" else "D2_logit_boundary"
+        warning(
+            "estimate is at boundary; transform '", zt,
+            "' is undefined (", code, ").\n  Falling back to transform = 'none'.",
+            call. = FALSE
+        )
+        scale <- "simple"
+    }
+
+    # -- Apply transform-aware CI ---------------------------------------------
+    # Use zt (derived from .z_transform + optional scale override)
+    if (zt == "atanh" && has_z && !at_boundary) {
+        z_est <- atanh(est)
+        return(c(lower = tanh(z_est - za2 * fit$.z_se),
+                 upper = tanh(z_est + za2 * fit$.z_se)))
+    }
+    if (zt == "logit" && has_z && !at_boundary &&
+        !is.na(est) && est > .Machine$double.eps && est < 1-.Machine$double.eps) {
+        lgt  <- log(est / (1 - est))
+        expit <- function(x) 1 / (1 + exp(-x))
+        return(c(lower = expit(lgt - za2 * fit$.z_se),
+                 upper = expit(lgt + za2 * fit$.z_se)))
+    }
+
+    # -- Derive z_se from dphi + sigma (delta method, no .z_se stored) ---------
+    # Useful when fit has sufficient statistics but method = "simple" was used
+    # and the user now wants a Fisher z CI at a different level.
+    if (zt == "atanh" && !has_z && !is.null(fit$.dphi) &&
+        !is.null(fit$.sigma) && !at_boundary) {
+        dzphi <- fit$.dphi / (1 - est^2)
+        n_use <- fit$.n_eff %||% fit$.n
+        # Scale factor: 1/N for unweighted multinomial; already embedded in
+        # sigma for weighted (build_sigma_weighted returns the sandwich \u03a3/W\u00b2)
+        scale_f <- if (!is.null(fit$.sigma) &&
+                       isTRUE(all.equal(diag(fit$.sigma),
+                                        (fit$.pi_vec %||% rep(0, length(fit$.dphi))) *
+                                        (1 - (fit$.pi_vec %||% 0))))) {
+            1 / n_use   # unweighted: sigma = varMat(pi); scale by 1/n
+        } else {
+            1           # weighted: sigma already scaled
+        }
+        z_se_recomp <- sqrt(as.vector(t(dzphi) %*% fit$.sigma %*% dzphi) *
+                            scale_f)
+        if (!is.na(z_se_recomp) && z_se_recomp > 0) {
+            z_est <- atanh(est)
+            return(c(lower = tanh(z_est - za2 * z_se_recomp),
+                     upper = tanh(z_est + za2 * z_se_recomp)))
+        }
+    }
+
+    # -- Simple (symmetric) CI -------------------------------------------------
+    if (has_se) {
+        return(c(lower = est - za2 * fit$.se,
+                 upper = est + za2 * fit$.se))
+    }
+
+    # -- Derive SE from dphi + sigma (delta method) ----------------------------
+    if (!is.null(fit$.dphi) && !is.null(fit$.sigma)) {
+        n_use   <- fit$.n_eff %||% fit$.n
+        scale_f <- 1 / n_use   # conservative: assume unweighted
+        se_recomp <- sqrt(as.vector(t(fit$.dphi) %*% fit$.sigma %*%
+                                    fit$.dphi) * scale_f)
+        if (!is.na(se_recomp) && se_recomp > 0)
+            return(c(lower = est - za2 * se_recomp,
+                     upper = est + za2 * se_recomp))
+    }
+
+    stop(
+        "recompute_ci: insufficient stored quantities to compute CI.\n",
+        "  Need one of: .z_se, .se, or (.dphi + .sigma).\n",
+        "  Refit with method = 'delta'/'delta_quad', 'Hawkins', or 'bootstrap'.",
+        call. = FALSE
+    )
+}
+
+
+## == #2  ci.corr_fit() ========================================================
+
+#' Confidence interval for a fitted correlation object
+#'
+#' Derives CI bounds from stored sufficient statistics \u2014 no data re-access
+#' required. The transform scale is controlled by the \code{scale} argument.
+#'
+#' When the requested \code{level} matches the fit-time level (i.e.,
+#' \code{level == 1 - x$.alpha}), stored bounds are returned directly for
+#' efficiency. When \code{level} differs, bounds are recomputed from stored
+#' SE or sufficient statistics via \code{recompute_ci()}.
+#'
+#' For bootstrap fits: stored bounds are at fit-time alpha.
+#' Requesting a different level triggers a Gaussian approximation with a
+#' warning; see \code{recompute_ci()} for details.
+#'
+#' @param x      A \code{corr_fit} object returned by \code{corr()}
+#' @param level  Confidence level; default 0.95
+#' @param scale  Transform scale for CI recomputation: \code{"auto"} uses the
+#'               stored \code{.z_transform}: \code{"atanh"} for
+#'               (-1,1) measures, \code{"logit"} for (0,1) measures.
+#'               Override with \code{"atanh"}, \code{"logit"}, \code{"MT"},
+#'               or \code{"none"} (symmetric). Deprecated: \code{"Fisher"}
+#'               (= \code{"atanh"}), \code{"simple"} (= \code{"none"}).
+#'               Ignored when stored bounds match the requested level exactly.
+#' @param ...    Further arguments passed to \code{recompute_ci()}
+#' @return Named numeric vector with elements \code{lower} and \code{upper}
+#' @export
+ci.corr_fit <- function(x, level = 0.95,
+                        scale = c("auto", "atanh", "MT", "logit", "none"), ...) {
+    .check_corr_fit(x, "ci()")
+    # Accept deprecated aliases before match.arg
+    if (identical(scale, "Fisher")) scale <- "atanh"
+    if (identical(scale, "simple")) scale <- "none"
+    scale <- match.arg(scale, c("auto","atanh","MT","logit","none"))
+    if (scale == "auto") scale <- NA  # resolved in recompute_ci from .z_transform
+
+    if (is.na(x$.estimate)) {
+        warning("ci(): estimate is NA; returning NA bounds.", call. = FALSE)
+        return(c(lower = NA_real_, upper = NA_real_))
+    }
+
+    stored_alpha <- x$.alpha %||% 0.05
+    req_alpha    <- 1 - level
+    level_matches <- isTRUE(all.equal(req_alpha, stored_alpha, tolerance = 1e-10))
+
+    # -- Return stored bounds when level matches and they are available ---------
+    has_stored <- !is.na(x$.ci_lower) && !is.na(x$.ci_upper)
+    if (level_matches && has_stored)
+        return(c(lower = unname(x$.ci_lower), upper = unname(x$.ci_upper)))
+
+    # -- Recompute from stored sufficient statistics ---------------------------
+    # Determine preferred scale: if the fit used simple, default to simple;
+    # otherwise honour the scale argument.
+    eff_scale <- if (FALSE &&  # retired path
+                     is.na(x$.z_se)) "simple" else scale
+
+    recompute_ci(x, level = level, scale = eff_scale)
+}
+
+
+## == #3  test.corr_fit() ======================================================
+
+#' Hypothesis test for a fitted correlation object
+#'
+#' Wald test against a specified null value. Uses the Fisher z scale when
+#' \code{.z_se} is available (preferred; better size control near \u00b11), falling
+#' back to the original scale when only \code{.se} is stored.
+#'
+#' For \code{method = "bootstrap"} fits: \code{.se} (SD of bootstrap
+#' distribution) is stored and used as the SE for the Wald statistic. This is
+#' a Gaussian approximation; p-values may be anti-conservative for small n.
+#'
+#' @param x    A \code{corr_fit} object
+#' @param null Null hypothesis value (default 0)
+#' @param ha   Alternative hypothesis: \code{"two-sided"}, \code{"greater"},
+#'             \code{"less"}
+#' @param ...  Further arguments (unused; for S3 dispatch compatibility)
+#' @return A \code{corr_test} object
+#' @export
+test.corr_fit <- function(x, null = 0,
+                          ha = c("two-sided", "greater", "less"), ...) {
+    .check_corr_fit(x, "test()")
+    ha <- match.arg(ha)
+
+    if (is.na(x$.estimate))
+        stop("test(): estimate is NA; cannot test degenerate fit.", call. = FALSE)
+
+    if (abs(null) >= 1)
+        stop("test(): null must be strictly inside (-1, 1).", call. = FALSE)
+
+    has_z  <- !is.na(x$.z_se) && x$.z_se > 0
+    has_se <- !is.na(x$.se)   && x$.se   > 0
+    is_boot <- isTRUE(x$.method == "bootstrap")
+
+    # -- Choose statistic ------------------------------------------------------
+    zt <- x$.z_transform %||% if (has_z) "atanh" else "none"
+    eps <- .Machine$double.eps^0.5
+
+    if (zt == "atanh" && has_z && abs(x$.estimate) < 1 - eps) {
+        z_stat  <- (atanh(x$.estimate) - atanh(null)) / x$.z_se
+        se_used <- x$.z_se
+        scale   <- "Fisher z"
+    } else if (zt == "logit" && has_z &&
+               x$.estimate > eps && x$.estimate < 1 - eps) {
+        z_stat  <- (log(x$.estimate/(1-x$.estimate)) -
+                    log(null/(1-null))) / x$.z_se
+        se_used <- x$.z_se
+        scale   <- "logit"
+    } else if (has_se) {
+        z_stat  <- (x$.estimate - null) / x$.se
+        se_used <- x$.se
+        scale   <- if (is_boot) "bootstrap SD" else "original"
+        if (is_boot && null != 0)
+            warning(
+                "test(): bootstrap fit; p-value uses Gaussian approximation ",
+                "of bootstrap distribution. May be anti-conservative for small n.",
+                call. = FALSE
+            )
+    } else {
+        stop(
+            "test(): no SE available.\n",
+            "  Refit with method = 'delta'/'delta_quad', 'Hawkins', or 'bootstrap'.",
+            call. = FALSE
+        )
+    }
+
+    p <- switch(ha,
+        "two-sided" = 2 * pnorm(-abs(z_stat)),
+        "greater"   = pnorm(z_stat,  lower.tail = FALSE),
+        "less"      = pnorm(z_stat,  lower.tail = TRUE)
+    )
+
+    structure(list(
+        estimate  = x$.estimate,
+        null      = null,
+        statistic = z_stat,
+        se        = se_used,
+        scale     = scale,
+        p_value   = p,
+        ha        = ha,
+        measure   = x$.measure,
+        estimand  = x$.estimand,
+        method    = x$.method,
+        n         = x$.n,
+        n_eff     = x$.n_eff
+    ), class = "corr_test")
+}
+
+
+## == #4  print.corr_fit() =====================================================
+
+#' @export
+print.corr_fit <- function(x, digits = 3, ...) {
+    mlab  <- .measure_label(x$.measure, x$.estimand)
+    kstr  <- if (!is.na(x$.n_class %||% NA)) sprintf("K=%d  ", x$.n_class) else ""
+    nstr  <- sprintf("n=%d", x$.n)
+    neff  <- if (!is.null(x$.n_eff) && !is.na(x$.n_eff) &&
+                  abs(x$.n_eff - x$.n) > 0.5)
+                 sprintf("  n_eff=%d", round(x$.n_eff)) else ""
+    # Input format badge
+    fmt_badge <- switch(x$.input_format %||% "",
+        A = " [obs]", B = " [count-CM]", C = " [prob-CM]",
+        D = " [soft-prob]", "")
+
+    cat(sprintf(
+        "Correlation fit: %s \u00b7 %s%s\n  %s%s%s\n\n",
+        mlab, x$.method, fmt_badge, kstr, nstr, neff
+    ))
+    cat(sprintf("  Estimate : %.*f\n", digits, x$.estimate))
+
+    pct <- round((1 - (x$.alpha %||% 0.05)) * 100)
+    if (!is.na(x$.ci_lower))
+        cat(sprintf("  %d%% CI   : %s\n", pct,
+                    .fmt_ci(x$.ci_lower, x$.ci_upper, digits)))
+    if (!is.na(x$.se))
+        cat(sprintf("  SE       : %.*f\n", digits, x$.se))
+    if (!is.na(x$.z_se))
+        cat(sprintf("  SE (z)   : %.*f\n", digits, x$.z_se))
+    if (!is.na(x$.p_value))
+        cat(sprintf("  p-value  : %s  (H\u2080: \u03c6 = 0)\n",
+                    .fmt_pval(x$.p_value, digits)))
+    if (!is.null(x$.n_boot) && !is.na(x$.n_boot))
+        cat(sprintf("  Resamples: %d\n", as.integer(x$.n_boot)))
+    invisible(x)
+}
+
+
+## == #5  summary.corr_fit() ===================================================
+
+#' @export
+summary.corr_fit <- function(object, digits = 3, ...) {
+
+    # -- Header block ---------------------------------------------------------
+    print(object, digits = digits, ...)
+    cat("\n")
+
+    # -- Stored sufficient statistics -----------------------------------------
+    has <- c(
+        pi_vec = !is.null(object$.pi_vec),
+        sigma  = !is.null(object$.sigma),
+        dphi   = !is.null(object$.dphi),
+        h1     = !is.null(object$.h1_A),
+        raw    = !is.null(object$.truth_vec),
+        probs  = !is.null(object$.prob_mat)
+    )
+    stored <- names(has)[has]
+    cat(sprintf("  Stored   : %s\n",
+        if (length(stored)) paste(stored, collapse = ", ")
+        else "(point estimate only)"))
+
+    # -- Data hash ------------------------------------------------------------
+    if (!is.na(object$.data_hash %||% NA_character_))
+        cat(sprintf("  Hash     : %s\u2026  (paired detection enabled)\n",
+                    substr(object$.data_hash, 1L, 16L)))
+    else
+        cat("  Hash     : NA  (install 'digest' to enable paired detection)\n")
+
+    # -- MCC-specific: min MCC + normalised estimate ---------------------------
+    if (!is.null(object$.min_mcc) && !is.na(object$.min_mcc)) {
+        cat(sprintf("  min_MCC  : %.*f  (theoretical floor for this dist)\n",
+                    digits, object$.min_mcc))
+        if (!is.null(object$.est_norm) && !is.na(object$.est_norm))
+            cat(sprintf("  Norm est : %.*f  [%.*f, %.*f]\n",
+                        digits, object$.est_norm,
+                        digits, object$.lower_norm %||% NA_real_,
+                        digits, object$.upper_norm %||% NA_real_))
+    }
+
+    # -- Class balance and per-class diagnostics -------------------------------
+    tb <- object$.truth_balance %||% NA_real_
+    if (!is.na(tb))
+        cat(sprintf("  Balance  : %.*f  (0=max imbalance, 1=uniform)\n",
+                    digits, tb))
+
+    prec <- object$.precision %||% NULL
+    rec  <- object$.recall    %||% NULL
+    if (!is.null(prec) && !is.null(rec) && !is.null(object$.n_class) &&
+        !is.na(object$.n_class)) {
+        K <- object$.n_class
+        cat(sprintf("  Per-class (K=%d):  Precision  Recall\n", K))
+        for (k in seq_len(min(K, 10L))) {
+            pk <- if (!is.na(prec[k])) sprintf("%.*f", digits, prec[k]) else "  NA "
+            rk <- if (!is.na(rec[k]))  sprintf("%.*f", digits, rec[k])  else "  NA "
+            cat(sprintf("    Class %2d :         %s      %s\n", k, pk, rk))
+        }
+        if (K > 10L)
+            cat(sprintf("    ... %d more classes not shown.\n", K - 10L))
+    }
+
+    # -- Inference recommendation ----------------------------------------------
+    if (existsFunction("suggest_method")) {
+        n_eff_use <- object$.n_eff %||% object$.n
+        mcc_use   <- if (!is.na(object$.estimate %||% NA)) object$.estimate else NULL
+        k_use     <- object$.n_class %||% 2L
+        rec_m     <- suggest_method(n_eff_use, mcc_use, k_use)
+        if (!identical(rec_m, object$.method))
+            cat(sprintf(
+                "  Suggest  : method = '%s' recommended for these data ",
+                rec_m))
+        else
+            cat(sprintf("  Suggest  : '%s' is appropriate for these data.",
+                        object$.method))
+        cat("\n")
+    }
+
+    invisible(object)
+}
+
+
+## == #6  vcov.corr_fit() (corrected) ==========================================
+
+#' Asymptotic variance of a fitted correlation estimate
+#'
+#' For a single-estimate fit, returns the scalar asymptotic variance
+#' \eqn{\hat{V}(\hat{\phi})}.
+#'
+#' When only \code{.z_se} is stored (Fisher z SE), the variance on the
+#' original scale is recovered via the delta method:
+#' \eqn{\hat{V}(\hat{\phi}) \approx \text{SE}_z^2 \cdot (1 - \hat{\phi}^2)^2}.
+#'
+#' When both \code{.se} and \code{.z_se} are stored (Hawkins fits),
+#' \code{.se^2} is returned directly (more accurate on the original scale).
+#'
+#' \code{corr_profile} objects override this method to return a K \u00d7 K
+#' covariance matrix of the class-specific estimates.
+#'
+#' @param object A \code{corr_fit} object
+#' @param ...    Further arguments (unused)
+#' @return Named scalar: asymptotic variance of the estimate
+#' @export
+vcov.corr_fit <- function(object, ...) {
+    est <- object$.estimate %||% NA_real_
+
+    if (!is.na(object$.se)) {
+        # Direct SE available (simple, Hawkins both store .se)
+        v <- object$.se^2
+    } else if (!is.na(object$.z_se) && !is.na(est)) {
+        # Fisher z only: back-transform via delta method
+        # SE_orig \u2248 SE_z \u00b7 (1 \u2212 \u03c6\u00b2);  Var_orig \u2248 SE_z\u00b2 \u00b7 (1 \u2212 \u03c6\u00b2)\u00b2
+        v <- (object$.z_se * (1 - est^2))^2
+    } else if (!is.null(object$.dphi) && !is.null(object$.sigma)) {
+        # Recompute from sufficient statistics
+        n_use <- object$.n_eff %||% object$.n
+        v <- as.vector(t(object$.dphi) %*% object$.sigma %*%
+                       object$.dphi) / n_use
+    } else {
+        warning("vcov.corr_fit: SE not available in fit object.", call. = FALSE)
+        return(NA_real_)
+    }
+
+    names(v) <- .measure_label(object$.measure, object$.estimand)
+    v
+}
+
+
+## == End of corrInfer_inference.R (====================================)
+
+
+## -- Internal stubs: exact MCC power path (full implementation in Session 1.4+) --
+
+#' @noRd
+.mcc_var_from_fit <- function(x) {
+    # Returns NULL to force the generic Fisher-z power path.
+    # The exact MCC variance computation requires .dphi and .sigma;
+    # see Session 1.4 for the full implementation.
+    NULL
+}
+
+#' @noRd
+.compute_power_exact <- function(r1, r0, n, V_simple, V_Fisher,
+                                  alpha, scale, ha) {
+    # Fallback to Fisher-z approximation when exact variance is unavailable.
+    za2 <- qnorm(1 - alpha / if (ha == "two-sided") 2 else 1)
+    zb_num <- abs(atanh(r1) - atanh(r0)) * sqrt(n - 3)
+    pnorm(zb_num - za2)
+}

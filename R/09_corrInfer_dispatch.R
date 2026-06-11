@@ -1,0 +1,186 @@
+# Title:  corrInfer \u2014 Authoritative corr() dispatcher
+# Session: P.1 (package)
+# Author: Chris Patterson
+# Institution: University of Southern California, Imaging Genomics Center (IGC)
+# Date: 2026-05-27
+# -----------------------------------------------------------------------------
+# Single authoritative definition of corr(). All 30 implemented measures are
+# registered here. Each measure-specific file defines its corr_*() function
+# only; this file owns the dispatch.
+#
+# Source order: all corrInfer_*.R files, then this file (loaded last via
+# alphabetical ordering because 'corrInfer_dispatch' sorts after most files
+# but see corrInfer_zzz.R for .onLoad hook if ordering matters).
+#
+# -----------------------------------------------------------------------------
+
+
+#' Fit a correlation coefficient \u2014 unified entry point
+#'
+#' Estimates any of the 30 supported correlation measures and returns a
+#' `corr_fit` object carrying the point estimate, standard error, confidence
+#' interval, p-value, and all intermediate quantities needed by downstream
+#' generics (`ci()`, `test()`, `compare()`, `breakdown()`, `power()`,
+#' `size()`).
+#'
+#' @param data  Input data. Interpretation depends on `measure`:
+#'   * **Confusion-matrix measures** (`"mcc"`, `"cramers_v"`, `"kappa"`,
+#'     `"gk_lambda"`, `"gk_tau"`, `"theil_u"`, `"tetrachoric"`, `"yule_q"`,
+#'     `"yule_y"`): a data frame (raw obs, Format A/D), a count matrix
+#'     (Format B), or a proportion matrix (Format C). See the individual
+#'     fitting functions for details.
+#'   * **Two-vector measures** (`"tau_b"`, `"somers_d"`, `"gk_gamma"`,
+#'     `"spearman"`, `"polyserial"`, `"point_biserial"`, `"biserial"`,
+#'     `"rank_biserial"`, `"eta"`, `"eta_sq"`, `"pearson"`, `"ccc"`,
+#'     `"blomqvist"`, `"hoeffding_d"`, `"dcor"`): a list or two-column
+#'     data frame where `data[[1]]` is x and `data[[2]]` is y; or pass
+#'     vectors directly to the measure-specific function.
+#'   * **Three-vector measures** (`"partial_r"`, `"semi_partial_r"`,
+#'     `"auc_delong"`, `"harrell_c"`, `"uno_c"`): a list where `data[[1]]`,
+#'     `data[[2]]`, `data[[3]]` are the required inputs.
+#'   * **`"polychoric"`**: a data frame, a two-element list, or a raw
+#'     contingency table; or pass `tab=` directly.
+#'   * **`"icc"`**: a data frame in wide format (subjects \u00d7 raters).
+#'
+#' @param measure Character string selecting the correlation measure.
+#'   One of: `"mcc"`, `"cramers_v"`, `"kappa"`, `"gk_lambda"`, `"gk_tau"`,
+#'   `"theil_u"`, `"tetrachoric"`, `"yule_q"`, `"yule_y"`, `"tau_b"`,
+#'   `"somers_d"`, `"gk_gamma"`, `"spearman"`, `"polychoric"`,
+#'   `"polyserial"`, `"point_biserial"`, `"biserial"`, `"rank_biserial"`,
+#'   `"eta"`, `"eta_sq"`, `"pearson"`, `"partial_r"`, `"semi_partial_r"`,
+#'   `"icc"`, `"ccc"`, `"blomqvist"`, `"hoeffding_d"`, `"dcor"`,
+#'   `"auc_delong"`, `"harrell_c"`, `"uno_c"`.
+#' @param transform Variance-stabilising transform for CI construction:
+#'   `"auto"` (default), `"atanh"` (measures on -1 to 1),
+#'   `"logit"` (measures on 0 to 1), or `"none"` (raw scale).
+#'   Passing `"atanh"` for a measure bounded on (0, 1) raises an error.
+#' @param method Inference method. `"auto"` (default) selects the
+#'   recommended method for the measure and sample size. See the
+#'   measure-specific help page for available choices.
+#' @param ... Additional arguments forwarded to the measure-specific fitting
+#'   function (e.g., `alpha`, `estimand`, `ha`, `w`).
+#'
+#' @return An S3 object of class `"corr_fit"` with fields documented in
+#'   [new_corr_fit()].
+#'
+#' @seealso [ci()], [test()], [compare()], [breakdown()], [power()], [size()]
+#'
+#' @examples
+#' # MCC for multiclass classification
+#' dat <- data.frame(
+#'   truth = c(1,1,2,2,3,3),
+#'   pred  = c(1,2,2,2,3,1)
+#' )
+#' fit <- corr(dat, truth = "truth", pred = "pred", measure = "mcc")
+#' print(fit)
+#' ci(fit)
+#'
+#' # Spearman rho
+#' fit2 <- corr(list(rnorm(50), rnorm(50)), measure = "spearman")
+#' print(fit2)
+#'
+#' @export
+corr <- function(data = NULL, ..., measure = "mcc",
+                 transform = c("auto","atanh","logit","none"),
+                 method = "auto") {
+    transform <- match.arg(transform)
+    .check_retired_method(method, "corr()")
+    measure <- match.arg(measure, choices = c(
+        "mcc",
+        "cramers_v",
+        "kappa",
+        "gk_lambda",
+        "gk_tau",
+        "theil_u",
+        "tetrachoric",
+        "yule_q",
+        "yule_y",
+        "tau_b",
+        "tau_c",
+        "somers_d",
+        "gk_gamma",
+        "spearman",
+        "polychoric",
+        "polyserial",
+        "point_biserial",
+        "biserial",
+        "rank_biserial",
+        "eta",
+        "eta_sq",
+        "pearson",
+        "partial_r",
+        "semi_partial_r",
+        "icc",
+        "ccc",
+        "blomqvist",
+        "hoeffding_d",
+        "dcor",
+        "auc_delong",
+        "harrell_c",
+        "uno_c"
+    ))
+
+    switch(measure,
+        # -- Confusion-matrix / categorical measures -------------------------
+        mcc           = corr_mcc(data = data, ...),
+        cramers_v     = corr_cramers_v(data = data, ...),
+        kappa         = corr_kappa(data = data, ...),
+        gk_lambda     = corr_gk_lambda(data = data, ...),
+        gk_tau        = corr_gk_tau(data = data, ...),
+        theil_u       = corr_theil_u(data = data, ...),
+        tetrachoric   = corr_tetrachoric(data = data, ...),
+        yule_q        = corr_yule_q(data = data, ...),
+        yule_y        = corr_yule_y(data = data, ...),
+
+        # -- Ordinal measures ------------------------------------------------
+        tau_b         = corr_tau_b(data[[1L]], data[[2L]], ...),
+        tau_c         = corr_tau_c(data[[1L]], data[[2L]], ...),
+        somers_d      = corr_somers_d(data[[1L]], data[[2L]], ...),
+        gk_gamma      = corr_gk_gamma(data[[1L]], data[[2L]], ...),
+
+        # -- Rank / continuous ordinal ----------------------------------------
+        spearman      = corr_spearman(data[[1L]], data[[2L]], ...),
+
+        # -- Polychoric / polyserial (special routing) ------------------------
+        polychoric    = {
+            if (is.data.frame(data))
+                corr_polychoric(data = data, ...)
+            else if (is.list(data) && length(data) >= 2L)
+                corr_polychoric(x = data[[1L]], y = data[[2L]], ...)
+            else if (!is.null(data))
+                corr_polychoric(tab = data, ...)
+            else
+                corr_polychoric(...)
+        },
+        polyserial    = corr_polyserial(data[[1L]], data[[2L]], ...),
+
+        # -- Biserial family -------------------------------------------------
+        point_biserial = corr_point_biserial(data[[1L]], data[[2L]], ...),
+        biserial       = corr_biserial(data[[1L]], data[[2L]], ...),
+        rank_biserial  = corr_rank_biserial(data[[1L]], data[[2L]], ...),
+
+        # -- Continuous measures ----------------------------------------------
+        eta            = corr_eta(data[[1L]], data[[2L]], estimand = "eta", ...),
+        eta_sq         = corr_eta(data[[1L]], data[[2L]], ...),
+        pearson        = corr_pearson(data[[1L]], data[[2L]], ...),
+        partial_r      = corr_partial(data[[1L]], data[[2L]], data[[3L]], ...),
+        semi_partial_r = corr_semi_partial(data[[1L]], data[[2L]], data[[3L]], ...),
+
+        # -- Agreement / reliability ------------------------------------------
+        icc            = corr_icc(data, ...),
+        ccc            = corr_ccc(data[[1L]], data[[2L]], ...),
+
+        # -- Dependence measures ----------------------------------------------
+        blomqvist      = corr_blomqvist(data[[1L]], data[[2L]], ...),
+        hoeffding_d    = corr_hoeffding(data[[1L]], data[[2L]], ...),
+        dcor           = corr_dcor(data[[1L]], data[[2L]], ...),
+
+        # -- Survival concordance ---------------------------------------------
+        auc_delong     = corr_auc(data[[1L]], data[[2L]], data[[3L]], ...),
+        harrell_c      = corr_harrell(data[[1L]], data[[2L]], data[[3L]], ...),
+        uno_c          = corr_uno(data[[1L]], data[[2L]], data[[3L]], ...)
+    )
+}
+
+
+## == End of corrInfer_dispatch.R ==============================================
