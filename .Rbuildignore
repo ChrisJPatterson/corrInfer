@@ -3,3 +3,5 @@
 ^deploy_stage0\.sh$
 ^\.backup_
 ^.*\.bak$
+^\.DS_Store$
+^\.DS_Store$
