@@ -1,0 +1,27 @@
+entry_id	measure	quantity	fixture	reference	tolerance	provenance	source_ref	pilot_n	pilot_mcse	verified_by	verified_on	status
+ID-MCC-PHI	mcc	identity	tab_2x2_a	0.408248290463863	1e-10	identity	MCC on a 2x2 equals the phi coefficient (Pearson r on 0/1 indicators)	NA	NA	NA	NA	pending
+ID-V-PHI	cramers_v	identity	tab_2x2_a	0.408248290463863	1e-10	identity	V on a 2x2 equals |phi|; min(r-1,c-1)=1	NA	NA	NA	NA	pending
+ID-SPEARMAN-RANK	spearman	identity	xy_cont	0.55515947467167	1e-10	identity	Spearman rho is Pearson r applied to ranks	NA	NA	NA	NA	pending
+ID-PBIS-PEARSON	point_biserial	identity	xy_bin	0.58606374977592	1e-10	identity	point-biserial r is Pearson r with a 0/1 variable	NA	NA	NA	NA	pending
+ID-ETASQ-PBIS	eta_sq	identity	xy_bin	0.343470718801413	1e-10	identity	eta-squared with 2 groups equals the squared point-biserial r	NA	NA	NA	NA	pending
+ID-MCC-PERFECT	mcc	identity	cm_perfect_3	1	1e-10	identity	MCC of a diagonal confusion matrix is exactly 1	NA	NA	NA	NA	pending
+ID-V-INDEP	cramers_v	identity	tab_2x2_indep	0	1e-10	identity	V is 0 when the table is exactly independent	NA	NA	NA	NA	pending
+ID-KAPPA-INDEP	kappa	identity	tab_2x2_indep	0	1e-10	identity	kappa is 0 when observed agreement equals chance agreement	NA	NA	NA	NA	pending
+ID-DCOR-SELF	dcor	identity	xy_dcor	1	1e-08	identity	distance correlation of a variable with itself is 1	NA	NA	NA	NA	pending
+ID-PARTIAL-SELF	partial_r	identity	xyz_cont	0.628852884038263	0.05	identity	partial r controlling a variable independent of both ~ marginal r	NA	NA	NA	NA	pending
+IND-PEARSON	pearson	estimate	xy_cont	0.628852884038263	1e-10	independent	r = sum(xy)/sqrt(sum(x^2)sum(y^2)) on centred data	NA	NA	NA	NA	pending
+IND-KAPPA	kappa	estimate	tab_3x3_a	0.54933234421365	1e-10	independent	(po - pe)/(1 - pe)	NA	NA	NA	NA	pending
+IND-CRAMERSV	cramers_v	estimate	tab_4x3_a	0.514242492744891	1e-10	independent	sqrt(X2 / (n * min(r-1, c-1)))	NA	NA	NA	NA	pending
+IND-MCC-3X3	mcc	estimate	tab_3x3_a	0.550558990350348	1e-10	independent	Gorodkin 2004 multiclass MCC from the confusion matrix	NA	NA	NA	NA	pending
+IND-ETASQ	eta_sq	estimate	grp_cont	0.267119208759475	1e-10	independent	SSB / SST	NA	NA	NA	NA	pending
+IND-CCC-UNBIASED	ccc	estimate	xy_ccc	0.835012344065654	1e-10	independent	2*cov/(var_x + var_y + (mx-my)^2) with n-1 denominators [package convention]	NA	NA	NA	NA	pending
+IND-TAUB	tau_b	estimate	xy_ord	0.44932961522053	1e-10	independent	(C-D)/sqrt((n0-Tx-Txy)(n0-Ty-Txy))	NA	NA	NA	NA	pending
+IND-GAMMA	gk_gamma	estimate	xy_ord	0.605700712589074	1e-10	independent	(C-D)/(C+D)	NA	NA	NA	NA	pending
+IND-SOMERSD	somers_d	estimate	xy_ord	0.476635514018692	1e-10	independent	D(y|x) = (C-D)/(n0 - Tx - Txy)	NA	NA	NA	NA	pending
+IND-BLOMQVIST	blomqvist	estimate	xy_cont	0.4	1e-10	independent	Blomqvist 1950 medial correlation: mean sign((x-med x)(y-med y))	NA	NA	NA	NA	pending
+IND-YULEQ	yule_q	estimate	tab_2x2_a	0.714285714285714	1e-10	independent	(ad-bc)/(ad+bc)	NA	NA	NA	NA	pending
+IND-YULEY	yule_y	estimate	tab_2x2_a	0.420204102886729	1e-10	independent	(sqrt(ad)-sqrt(bc))/(sqrt(ad)+sqrt(bc))	NA	NA	NA	NA	pending
+IND-THEILU	theil_u	estimate	tab_3x3_a	0.276170360540876	1e-08	independent	U(y|x) = (H(X)+H(Y)-H(X,Y))/H(Y)	NA	NA	NA	NA	pending
+IND-GKLAMBDA	gk_lambda	estimate	tab_3x3_a	0.517857142857143	1e-10	independent	lambda(y|x) = (sum_i max_j n_ij - max_j n_.j)/(n - max_j n_.j)	NA	NA	NA	NA	pending
+IND-DCOR-USTAT	dcor	estimate	xy_dcor	0.508851826066682	1e-08	independent	bias-corrected U-statistic dCor, signed sqrt [package convention]	NA	NA	NA	NA	pending
+IND-ICC-3-1	icc	estimate	icc_M	0.617993082739846	1e-08	independent	Shrout-Fleiss ICC(3,1) = (MSR-MSE)/(MSR+(k-1)MSE)	NA	NA	NA	NA	pending

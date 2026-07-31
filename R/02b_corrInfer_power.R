@@ -132,29 +132,21 @@
 
 ## ══ §2  Core power engine ═════════════════════════════════════════════════════
 
-#' Power given raw variance V, sample size n, null/alt, alpha, directionality
-.compute_power_exact <- function(V, n, r0, r1, alpha, scale, ha) {
+# .compute_power_exact() is defined in corrInfer_inference.R (Fisher-z fallback).
+# .compute_power_from_V() is the power.R exact-variance version — kept under a
+# distinct name to avoid the byte-compiler conflict.
+
+.compute_power_from_V <- function(V, n, r0, r1, alpha, scale, ha) {
     if (!is.finite(V) || V <= 0 || !is.finite(n) || n < 2L)
         return(NA_real_)
-
-    SE <- sqrt(V / n)
-
-    if (scale == "Fisher") {
-        z0  <- atanh(r0); z1 <- atanh(r1)
-        eff <- (z1 - z0) / SE
-    } else {
-        eff <- (r1 - r0) / SE
-    }
-
-    za <- switch(ha,
-        "two-sided" = qnorm(1 - alpha / 2),
-        "greater"   = qnorm(1 - alpha),
-        "less"      = qnorm(1 - alpha))
-
+    SE  <- sqrt(V / n)
+    eff <- if (scale == "Fisher") (atanh(r1) - atanh(r0)) / SE
+           else                   (r1 - r0) / SE
+    za  <- qnorm(1 - alpha / if (ha == "two-sided") 2 else 1)
     switch(ha,
-        "two-sided" = pnorm(abs(eff) - za) + pnorm(-abs(eff) - za),
-        "greater"   = pnorm(eff - za),
-        "less"      = pnorm(-eff - za))
+        "two-sided" = pnorm( abs(eff) - za) + pnorm(-abs(eff) - za),
+        "greater"   = pnorm(     eff  - za),
+        "less"      = pnorm(    -eff  - za))
 }
 
 #' Fisher z generic power (for non-MCC measures)
@@ -214,7 +206,7 @@ power.corr_fit <- function(x, n = NULL, r0 = 0, r1 = NULL,
     if (isTRUE(measure == "mcc")) {
         V <- .mcc_var_from_fit(x)
         if (is.finite(V)) {
-            pwr <- .compute_power_exact(V, n_use, r0, r1_use,
+            pwr <- .compute_power_from_V(V, n_use, r0, r1_use,
                                          alpha_use, scale, ha)
             if (is.finite(pwr)) {
                 out <- structure(list(
@@ -242,7 +234,7 @@ power.corr_fit <- function(x, n = NULL, r0 = 0, r1 = NULL,
         n_fit <- x$.n_eff %||% x$.n
         if (!is.null(n_fit) && is.finite(n_fit)) {
             V   <- (stored_se^2) * n_fit   # back-calculate raw V
-            pwr <- .compute_power_exact(V, n_use, r0, r1_use,
+            pwr <- .compute_power_from_V(V, n_use, r0, r1_use,
                                          alpha_use, scale, ha)
             if (is.finite(pwr)) {
                 out <- structure(list(
@@ -296,7 +288,7 @@ size.corr_fit <- function(x, power = 0.80, r0 = 0, r1 = NULL,
 
     if (!is.null(V_exact) && is.finite(V_exact)) {
         pwr_fn <- function(n)
-            .compute_power_exact(V_exact, n, r0, r1_use,
+            .compute_power_from_V(V_exact, n, r0, r1_use,
                                   alpha_use, scale, ha)
     } else {
         pwr_fn <- function(n)
@@ -357,7 +349,7 @@ power_mcc <- function(conf_mat_prop, n, MCC_null = 0, alpha = 0.05,
     V <- if (scale == "Fisher") vlist$V_Fisher else vlist$V_simple
 
     pwr_vec <- vapply(n, function(ni)
-        .compute_power_exact(V, ni, MCC_null, r1, alpha, scale, ha),
+        .compute_power_from_V(V, ni, MCC_null, r1, alpha, scale, ha),
         numeric(1L))
 
     if (length(n) == 1L) {
@@ -394,7 +386,7 @@ size_mcc <- function(conf_mat_prop, power = 0.80, MCC_null = 0,
     V <- if (scale == "Fisher") vlist$V_Fisher else vlist$V_simple
 
     pwr_fn <- function(n)
-        .compute_power_exact(V, n, MCC_null, r1, alpha, scale, ha)
+        .compute_power_from_V(V, n, MCC_null, r1, alpha, scale, ha)
 
     n_out    <- .compute_size_bisect(pwr_fn, power)
     achieved <- if (!is.na(n_out)) pwr_fn(n_out) else NA_real_
@@ -441,7 +433,7 @@ power_curve <- function(x, n_seq = NULL, r0 = 0, r1 = NULL,
         vlist <- .mcc_var_from_prmat(prMat)
         V     <- if (scale == "Fisher") vlist$V_Fisher else vlist$V_simple
         pwr_fn <- function(n)
-            .compute_power_exact(V, n, r0, r1_use, alpha, scale, ha)
+            .compute_power_from_V(V, n, r0, r1_use, alpha, scale, ha)
         measure <- "mcc"; vsrc <- "exact"
     } else {
         # corr_fit path
@@ -451,7 +443,7 @@ power_curve <- function(x, n_seq = NULL, r0 = 0, r1 = NULL,
 
         if (!is.null(V_ex) && is.finite(V_ex)) {
             pwr_fn <- function(n)
-                .compute_power_exact(V_ex, n, r0, r1_use, alpha, scale, ha)
+                .compute_power_from_V(V_ex, n, r0, r1_use, alpha, scale, ha)
             vsrc <- "exact"
         } else {
             pwr_fn <- function(n)

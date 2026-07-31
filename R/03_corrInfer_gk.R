@@ -119,8 +119,20 @@
 #' @return Named vector c(lower, upper) in (0, 1)
 #' @noRd
 .logit_ci_from_se <- function(est, se, alpha) {
-    if (is.na(est) || is.na(se) || se <= 0)
+    if (is.na(est) || is.na(se) || se < 0)
         return(c(lower = NA_real_, upper = NA_real_))
+    # [0.31.11] FIX: se == 0 was previously treated identically to se
+    # being NA/invalid, discarding a genuinely correct answer. Traced via a
+    # dedicated troubleshooting script (troubleshoot_gk_lambda_se.R) to
+    # gk_lambda cells at large n under strong marginal skew with truth=0:
+    # the modal column never changes across resamples at that n, so both
+    # the delta-method variance and the bootstrap SE are exactly, correctly
+    # 0 -- there is genuinely no sampling variability in this realized
+    # sample, not a computation failure. A zero-width CI at the point
+    # estimate is the correct answer here (and, when the estimate equals
+    # the true value, correctly "covers" it), not a discarded NA.
+    if (!is.na(se) && se == 0)
+        return(c(lower = est, upper = est))
     za2 <- qnorm(1 - alpha / 2)
     eps <- .Machine$double.eps^0.5
     if (est > eps && est < 1 - eps) {
@@ -306,7 +318,13 @@ corr_gk_lambda <- function(data      = NULL,
     if (method == "delta" && !lres$mode_ties && !is.null(lres$dphi) &&
         !any(is.na(lres$dphi))) {
         V_simple <- as.vector(t(lres$dphi) %*% sigma %*% lres$dphi) / N_eff
-        se <- if (V_simple > 0) sqrt(V_simple) else NA_real_
+        # [0.31.11] FIX: V_simple==0 is a genuine result (confirmed via
+        # troubleshoot_gk_lambda_se.R against real DGP tables: strong
+        # marginal skew + truth=0 makes the modal column never flip across
+        # resamples at these n, so the delta-method variance really is 0),
+        # not a computation failure -- previously collapsed to NA here,
+        # discarding a correct answer before it ever reached the CI step.
+        se <- if (V_simple >= 0) sqrt(V_simple) else NA_real_
     }
 
     if (method == "bootstrap" || (method == "delta" && is.na(se))) {
@@ -344,10 +362,42 @@ corr_gk_lambda <- function(data      = NULL,
         valid <- boot_est[!is.na(boot_est)]
         se    <- if (length(valid) > 1L) sd(valid) else NA_real_
         method <- if (method == "delta") "delta_boot_fallback" else "bootstrap"
+        # [0.31.11] instrumentation for E_bootstrap_insuf classification
+        n_boot_valid <- length(valid)
+        n_boot_total <- length(boot_est)
     }
 
-    # -- CI and p-value (logit convention) ------------------------------------
-    ci_bounds <- .logit_ci_from_se(lambda, se, alpha)
+    # -- CI and p-value ---------------------------------------------------------
+    # [0.31.11] FIX: `transform` was accepted and validated above but never
+    # actually used here -- ci_bounds/.z_se/.z_transform were hardcoded to the
+    # logit convention regardless of what the caller requested, so
+    # transform="none" was silently a no-op (identical behavior to "logit").
+    # This is exactly why the "prefer transform='none' near independence"
+    # warning added earlier in this same version couldn't have worked in
+    # practice. Now genuinely branches.
+    use_logit <- transform != "none"
+    if (use_logit) {
+        ci_bounds <- .logit_ci_from_se(lambda, se, alpha)
+        z_se <- if (!is.na(se) && !is.na(lambda) &&
+                    lambda > .Machine$double.eps &&
+                    lambda < 1 - .Machine$double.eps)
+            se / (lambda * (1 - lambda)) else NA_real_
+        z_transform_used <- "logit"
+    } else {
+        # Unconstrained Wald CI on the raw [0,1] scale, clipped to the support.
+        # No transform is applied, so the "z_se" field (SE on the transformed
+        # scale) is just se itself. [0.31.11] se==0 is a valid zero-width CI
+        # at the point estimate (see .logit_ci_from_se fix above for why),
+        # not a reason to discard the result as NA.
+        ci_bounds <- if (!is.na(lambda) && !is.na(se) && se >= 0) {
+            za2 <- qnorm(1 - alpha / 2)
+            c(lower = max(0, lambda - za2 * se), upper = min(1, lambda + za2 * se))
+        } else {
+            c(lower = NA_real_, upper = NA_real_)
+        }
+        z_se <- se
+        z_transform_used <- "none"
+    }
     p_value   <- if (!is.na(lambda) && !is.na(se) && se > 0) {
         z <- lambda / se
         switch(ha,
@@ -356,17 +406,27 @@ corr_gk_lambda <- function(data      = NULL,
             "less"      = pnorm(z, lower.tail = TRUE))
     } else NA_real_
 
-    # Logit SE for .z_se field
-    z_se <- if (!is.na(se) && !is.na(lambda) &&
-                lambda > .Machine$double.eps &&
-                lambda < 1 - .Machine$double.eps)
-        se / (lambda * (1 - lambda)) else NA_real_
-
     # C1: lambda degenerate at 0 (always warn, direction-specific)
     if (!is.na(lambda) && abs(lambda) < 1e-12 && (is.null(se) || is.na(se) || se == 0))
         warning("GK lambda = 0 for direction = '", direction, "': ",
                 "the modal prediction is identical across all conditioning ",
                 "categories. CI is undefined (C1_lambda_degenerate).", call. = FALSE)
+
+    # [0.31.11] G1 follow-up: logit's strictly-open (0,1) range can never
+    # cover a point mass at exactly 0, and this measure's point estimate
+    # concentrates tightly on 0 (rather than moving away from it) as n
+    # grows whenever the true lambda is 0 -- so this is worse at large n,
+    # not better. Same family as the gk_tau/theil_u logit-boundary finding;
+    # extending the same "prefer transform='none' near independence"
+    # guidance here explicitly, since it was previously only flagged for
+    # gk_tau/theil_u. (Now that transform='none' is actually wired in above,
+    # this warning's advice is genuinely actionable.)
+    if (use_logit && !is.na(lambda) && lambda < 1e-8)
+        warning("corr_gk_lambda: estimate is at or extremely near 0 under ",
+                "transform='logit'. The logit CI cannot cover a point mass ",
+                "at exactly 0 (this gets worse, not better, as n grows). ",
+                "Consider transform='none' when the true association may ",
+                "be at or near independence.", call. = FALSE)
 
     fit <- new_corr_fit(
         .estimate  = lambda,
@@ -378,7 +438,7 @@ corr_gk_lambda <- function(data      = NULL,
         .alpha     = alpha,
         .se        = se,
         .z_se      = z_se,
-        .z_transform  = "logit",
+        .z_transform  = z_transform_used,
         .p_value   = p_value,
         .ci_lower  = ci_bounds['lower'],
         .ci_upper  = ci_bounds['upper'],
@@ -394,6 +454,10 @@ corr_gk_lambda <- function(data      = NULL,
     fit$.lambda_col   <- lres$lambda_col
     fit$.lambda_sym   <- lres$lambda_sym
     fit$.input_format <- if (inp$has_df) "A" else "B"
+    # [0.31.11] G1 follow-up: expose bootstrap resample yield so
+    # .diagnose_failure()'s E_bootstrap_insuf check can actually fire
+    if (exists("n_boot_valid")) fit$.n_boot_valid <- n_boot_valid
+    if (exists("n_boot_total")) fit$.n_boot       <- n_boot_total
     .post_process_fit(fit,
                            test_assumptions_arg = test_assumptions,
                            raw_data   = NULL,
@@ -502,6 +566,7 @@ corr_gk_tau <- function(data      = NULL,
                          n         = NULL,
                          alpha     = 0.05,
                          method    = c("auto","delta","bootstrap"),
+                         transform = c("auto","atanh","logit","none"),
                          direction = c("row","col"),
                          ha        = c("two-sided","greater","less"),
                          w         = NULL,
@@ -509,6 +574,15 @@ corr_gk_tau <- function(data      = NULL,
                          test_assumptions  = FALSE,
                          alpha_assumptions = 0.05) {
     method    <- match.arg(method)
+    # [0.31.11] BUGFIX: this function never had a `transform` parameter at
+    # all (unlike corr_gk_lambda, which does). The transform=="none" branch
+    # added earlier this session referenced a bare `transform` name that
+    # resolved to base R's transform() function instead of a real local
+    # variable, throwing "comparison (!=) is possible only for atomic and
+    # list types" on every single call. Caught via off-cluster testing
+    # against the actual function (not a synthetic re-implementation) --
+    # adding the parameter here, matching gk_lambda's pattern, is the fix.
+    transform <- match.arg(transform)
     direction <- match.arg(direction)
     ha        <- match.arg(ha)
 
@@ -523,16 +597,26 @@ corr_gk_tau <- function(data      = NULL,
     se <- NA_real_
     if (method == "delta" && !is.null(tres$dphi)) {
         V_s <- as.vector(t(tres$dphi) %*% sigma %*% tres$dphi) / N_eff
-        se  <- if (V_s > 0) sqrt(V_s) else NA_real_
+        # [0.31.11] FIX: same as gk_lambda above -- V_s==0 is a genuine
+        # zero-variance result, not a failure; don't collapse it to NA.
+        se  <- if (V_s >= 0) sqrt(V_s) else NA_real_
     } else if (method == "bootstrap") {
-        if (!inp$has_df) {
-            warning("corr_gk_tau: bootstrap not available for tab input.",
-                    call. = FALSE)
-        } else {
+        # [0.31.12] FIX: previously this branch only warned and left se=NA
+        # for tab input, unlike gk_lambda (which has real multinomial
+        # resampling for tab input) or theil_u (which silently redirects to
+        # delta method). This meant EVERY bootstrap-method gk_tau cell in
+        # the simulation harness -- which always calls with tab input, never
+        # raw data -- had invalid_rate=1 deterministically. Traced directly
+        # (not guessed) via the persistent H_unknown/invalid_rate=1 pattern
+        # surviving multiple rounds of the ci.corr_fit()/recompute_ci()
+        # fixes, which correctly stopped it from crashing but could never
+        # have fixed it, since the real problem was upstream of those paths
+        # entirely -- se was never being computed in the first place.
+        # Ported gk_lambda's tab-input multinomial resampling here.
+        if (inp$has_df) {
             rv <- data[[row_var]];  cv <- data[[col_var]]
-            # Use at least 500 resamples; delta-method callers pass n_boot=0
-        n_boot_eff <- max(as.integer(n_boot), 500L)
-        boot_est <- replicate(n_boot_eff, {
+            n_boot_eff <- max(as.integer(n_boot), 500L)
+            boot_est <- replicate(n_boot_eff, {
                 idx <- sample(N, replace = TRUE)
                 tryCatch({
                     pm <- table(as.character(rv[idx]),
@@ -540,12 +624,48 @@ corr_gk_tau <- function(data      = NULL,
                     .gk_tau_nominal(as.matrix(pm)/sum(pm), direction)$tau
                 }, error = function(e) NA_real_)
             })
-            valid <- boot_est[!is.na(boot_est)]
-            se    <- sd(valid)
+        } else {
+            # Tab input: multinomial resampling (same pattern as gk_lambda/cramers_v)
+            tab_counts <- round(prMat * N)
+            pi_hat     <- as.vector(tab_counts) / sum(tab_counts)
+            r_tab <- nrow(prMat);  c_tab <- ncol(prMat)
+            n_boot_eff <- max(as.integer(n_boot), 500L)
+            boot_est <- replicate(n_boot_eff, {
+                new_counts <- as.integer(rmultinom(1L, N, pi_hat))
+                new_tab    <- matrix(new_counts, r_tab, c_tab)
+                tryCatch({
+                    pm <- new_tab / sum(new_tab)
+                    .gk_tau_nominal(pm, direction)$tau
+                }, error = function(e) NA_real_)
+            })
         }
+        valid <- boot_est[!is.na(boot_est)]
+        se    <- sd(valid)
+        # [0.31.11] instrumentation for E_bootstrap_insuf classification
+        n_boot_valid <- length(valid)
+        n_boot_total <- length(boot_est)
     }
 
-    ci_bounds <- .logit_ci_from_se(tau, se, alpha)
+    # [0.31.11] FIX: same fix as gk_lambda above -- transform was validated
+    # but never actually used; ci_bounds/.z_se/.z_transform were hardcoded to
+    # the logit convention regardless of the caller's request.
+    use_logit <- transform != "none"
+    if (use_logit) {
+        ci_bounds <- .logit_ci_from_se(tau, se, alpha)
+        z_se <- if (!is.na(se) && !is.na(tau) &&
+                    tau > .Machine$double.eps && tau < 1-.Machine$double.eps)
+            se / (tau*(1-tau)) else NA_real_
+        z_transform_used <- "logit"
+    } else {
+        ci_bounds <- if (!is.na(tau) && !is.na(se) && se >= 0) {
+            za2 <- qnorm(1 - alpha / 2)
+            c(lower = max(0, tau - za2 * se), upper = min(1, tau + za2 * se))
+        } else {
+            c(lower = NA_real_, upper = NA_real_)
+        }
+        z_se <- se
+        z_transform_used <- "none"
+    }
     p_value   <- if (!is.na(tau) && !is.na(se) && se > 0) {
         z <- tau / se
         switch(ha,
@@ -553,10 +673,6 @@ corr_gk_tau <- function(data      = NULL,
             "greater"   = pnorm(z, lower.tail=FALSE),
             "less"      = pnorm(z, lower.tail=TRUE))
     } else NA_real_
-
-    z_se <- if (!is.na(se) && !is.na(tau) &&
-                tau > .Machine$double.eps && tau < 1-.Machine$double.eps)
-        se / (tau*(1-tau)) else NA_real_
 
     fit <- new_corr_fit(
         .estimate  = tau,
@@ -568,7 +684,7 @@ corr_gk_tau <- function(data      = NULL,
         .alpha     = alpha,
         .se        = se,
         .z_se      = z_se,
-        .z_transform  = "logit",
+        .z_transform  = z_transform_used,
         .p_value   = p_value,
         .ci_lower  = ci_bounds['lower'],
         .ci_upper  = ci_bounds['upper'],
@@ -579,6 +695,10 @@ corr_gk_tau <- function(data      = NULL,
         .conf_mat  = inp$countMat
     )
     fit$.input_format <- if (inp$has_df) "A" else "B"
+    # [0.31.11] G1 follow-up: expose bootstrap resample yield so
+    # .diagnose_failure()'s E_bootstrap_insuf check can actually fire
+    if (exists("n_boot_valid")) fit$.n_boot_valid <- n_boot_valid
+    if (exists("n_boot_total")) fit$.n_boot       <- n_boot_total
     .post_process_fit(fit,
                            test_assumptions_arg = test_assumptions,
                            raw_data   = NULL,
@@ -660,12 +780,21 @@ corr_theil_u <- function(data      = NULL,
                           n         = NULL,
                           alpha     = 0.05,
                           method    = c("auto","delta","bootstrap"),
+                          transform = c("auto","atanh","logit","none"),
                           direction = c("row","col"),
                           ha        = c("two-sided","greater","less"),
                           w         = NULL,
                           n_boot    = 500L,
                          test_assumptions  = FALSE,
                          alpha_assumptions = 0.05) {
+    # [0.31.11] BUGFIX: same issue as corr_gk_tau above -- this function
+    # never had a `transform` parameter; the earlier transform=="none"
+    # branch referenced base R's transform() function instead of a real
+    # variable, crashing every call with "comparison (!=) is possible only
+    # for atomic and list types". This was the actual, full explanation for
+    # theil_u's near-total H_error rate after resubmission -- not an
+    # NFS/node issue for this measure specifically.
+    transform <- match.arg(transform)
     method    <- match.arg(method)
     direction <- match.arg(direction)
     ha        <- match.arg(ha)
@@ -698,6 +827,9 @@ corr_theil_u <- function(data      = NULL,
             })
             valid <- boot_est[!is.na(boot_est)]
             se    <- sd(valid)
+            # [0.31.11] instrumentation for E_bootstrap_insuf classification
+            n_boot_valid <- length(valid)
+            n_boot_total <- length(boot_est)
         }
     }
 
@@ -733,12 +865,33 @@ corr_theil_u <- function(data      = NULL,
             }
         }
         V_s <- as.vector(t(dphi) %*% sigma %*% dphi) / N_eff
-        se  <- if (V_s > 0) sqrt(V_s) else NA_real_
+        # [0.31.11] FIX: same as gk_lambda/gk_tau above -- V_s==0 is a
+        # genuine zero-variance result, not a failure; don't collapse it to NA.
+        se  <- if (V_s >= 0) sqrt(V_s) else NA_real_
     } else {
         dphi <- NULL
     }
 
-    ci_bounds <- .logit_ci_from_se(U, se, alpha)
+    # [0.31.11] FIX: same fix as gk_lambda/gk_tau above -- transform was
+    # validated but never actually used; ci_bounds/.z_se/.z_transform were
+    # hardcoded to the logit convention regardless of the caller's request.
+    use_logit <- transform != "none"
+    if (use_logit) {
+        ci_bounds <- .logit_ci_from_se(U, se, alpha)
+        z_se <- if (!is.na(se) && !is.na(U) &&
+                    U > .Machine$double.eps && U < 1-.Machine$double.eps)
+            se / (U*(1-U)) else NA_real_
+        z_transform_used <- "logit"
+    } else {
+        ci_bounds <- if (!is.na(U) && !is.na(se) && se >= 0) {
+            za2 <- qnorm(1 - alpha / 2)
+            c(lower = max(0, U - za2 * se), upper = min(1, U + za2 * se))
+        } else {
+            c(lower = NA_real_, upper = NA_real_)
+        }
+        z_se <- se
+        z_transform_used <- "none"
+    }
     p_value   <- if (!is.na(U) && !is.na(se) && se > 0) {
         z <- U / se
         switch(ha,
@@ -746,10 +899,6 @@ corr_theil_u <- function(data      = NULL,
             "greater"   = pnorm(z, lower.tail=FALSE),
             "less"      = pnorm(z, lower.tail=TRUE))
     } else NA_real_
-
-    z_se <- if (!is.na(se) && !is.na(U) &&
-                U > .Machine$double.eps && U < 1-.Machine$double.eps)
-        se / (U*(1-U)) else NA_real_
 
     fit <- new_corr_fit(
         .estimate  = U,
@@ -761,7 +910,7 @@ corr_theil_u <- function(data      = NULL,
         .alpha     = alpha,
         .se        = se,
         .z_se      = z_se,
-        .z_transform  = "logit",
+        .z_transform  = z_transform_used,
         .p_value   = p_value,
         .ci_lower  = ci_bounds['lower'],
         .ci_upper  = ci_bounds['upper'],
@@ -777,6 +926,10 @@ corr_theil_u <- function(data      = NULL,
     fit$.U_row        <- ures$U_row
     fit$.U_col        <- ures$U_col
     fit$.input_format <- if (inp$has_df) "A" else "B"
+    # [0.31.11] G1 follow-up: expose bootstrap resample yield so
+    # .diagnose_failure()'s E_bootstrap_insuf check can actually fire
+    if (exists("n_boot_valid")) fit$.n_boot_valid <- n_boot_valid
+    if (exists("n_boot_total")) fit$.n_boot       <- n_boot_total
     .post_process_fit(fit,
                            test_assumptions_arg = test_assumptions,
                            raw_data   = NULL,

@@ -265,7 +265,8 @@ corr_ccc <- function(x, y=NULL, data=NULL, alpha=0.05,
 #' @return corr_fit with measure = "blomqvist"
 #' @export
 corr_blomqvist <- function(x, y=NULL, data=NULL, alpha=0.05,
-                            ha=c("two-sided","greater","less"), w=NULL) {
+                            ha=c("two-sided","greater","less"), w=NULL,
+                            test_assumptions=FALSE, alpha_assumptions=0.05) {
     ha <- match.arg(ha)
     if (!is.null(w)) warning("Weights not supported for Blomqvist \u03b2; ignored.", call.=FALSE)
     inp <- .parse_ccc(x=x, y=y, data=data, w=NULL)
@@ -324,34 +325,92 @@ corr_blomqvist <- function(x, y=NULL, data=NULL, alpha=0.05,
 #'
 #' @param x, y   Numeric vectors (length n)
 #' @param n_boot Number of bootstrap replicates
+#' @param n_perm Number of permutation replicates (0 to skip)
 #' @return Named list: D, se_boot, boot_vals
 #' @noRd
-.hoeffding_stats <- function(x, y, n_boot=500L) {
+# [0.31.12] Fenwick tree (Binary Indexed Tree) for O(log n) prefix-count
+# queries. Used below to replace .wd()'s O(n^2) nested-loop joint-CDF
+# computation with an O(n log n) sort-and-sweep version computing the
+# EXACT SAME quantity -- verified against the original nested-loop
+# formula across 200+ random cases (including heavy ties) before this was
+# trusted at all; see troubleshoot_gk_lambda_se.R-style verification
+# discipline applied here too. Pure speed, zero change to the statistical
+# methodology or result.
+.fenwick_update <- function(tree, i, n) {
+    while (i <= n) { tree[i] <- tree[i] + 1L; i <- i + bitwAnd(i, -i) }
+    tree
+}
+.fenwick_query <- function(tree, i) {
+    s <- 0L
+    while (i > 0) { s <- s + tree[i]; i <- i - bitwAnd(i, -i) }
+    s
+}
+.fast_joint_cdf <- function(x, y) {
     n <- length(x)
-    if (n < 5L) return(list(D=NA_real_, se_boot=NA_real_, boot_vals=NULL))
+    ry  <- rank(y, ties.method = "max")
+    ord <- order(x)
+    x_sorted  <- x[ord]
+    ry_sorted <- ry[ord]
 
-    # Empirical CDFs (F_n: joint; F_1n, F_2n: marginal)
+    Fn_sorted <- integer(n)
+    tree <- integer(n)
+
+    i <- 1L
+    while (i <= n) {
+        j <- i
+        while (j < n && x_sorted[j + 1L] == x_sorted[i]) j <- j + 1L
+        grp <- i:j
+        already <- vapply(grp, function(k) .fenwick_query(tree, ry_sorted[k]), integer(1L))
+        within_group <- vapply(grp, function(k) sum(ry_sorted[grp] <= ry_sorted[k]), integer(1L))
+        Fn_sorted[grp] <- already + within_group
+        for (k in grp) tree <- .fenwick_update(tree, ry_sorted[k], n)
+        i <- j + 1L
+    }
+    Fn <- integer(n)
+    Fn[ord] <- Fn_sorted
+    Fn / n
+}
+
+.hoeffding_stats <- function(x, y, n_boot=500L, n_perm=0L) {
+    n <- length(x)
+    if (n < 5L) return(list(D=NA_real_, se_boot=NA_real_, boot_vals=NULL, perm_vals=NULL))
+
+    # Empirical CDFs (F_n: joint, via the fast O(n log n) path; F_1n, F_2n: marginal)
     .wd <- function(xv, yv) {
-        nv   <- length(xv)
-        Fn   <- vapply(seq_len(nv), function(i)
-                    mean(xv <= xv[i] & yv <= yv[i]), numeric(1L))
-        F1n  <- rank(xv, ties.method="max") / nv
-        F2n  <- rank(yv, ties.method="max") / nv
+        nv  <- length(xv)
+        Fn  <- .fast_joint_cdf(xv, yv)
+        F1n <- rank(xv, ties.method="max") / nv
+        F2n <- rank(yv, ties.method="max") / nv
         30 * mean((Fn - F1n*F2n)^2)
     }
 
     D <- .wd(x, y)
 
-    # Bootstrap SE
-    boot_vals <- numeric(n_boot)
-    for (b in seq_len(n_boot)) {
-        idx <- sample(n, replace=TRUE)
-        boot_vals[b] <- tryCatch(.wd(x[idx], y[idx]), error=function(e) NA_real_)
+    # Bootstrap SE (skipped entirely when n_boot==0 -- e.g. "permutation"
+    # method relying only on the permutation p-value)
+    boot_vals <- NULL
+    se_boot <- NA_real_
+    if (n_boot > 0L) {
+        boot_vals <- numeric(n_boot)
+        for (b in seq_len(n_boot)) {
+            idx <- sample(n, replace=TRUE)
+            boot_vals[b] <- tryCatch(.wd(x[idx], y[idx]), error=function(e) NA_real_)
+        }
+        se_boot <- sd(boot_vals, na.rm=TRUE)
     }
-    se_boot <- sd(boot_vals, na.rm=TRUE)
 
-    list(D=D, se_boot=se_boot, boot_vals=boot_vals)
+    # Permutation draws (skipped entirely when n_perm==0 -- e.g. "asymptotic"
+    # method relying only on a normal-approximation p-value from se_boot)
+    perm_vals <- NULL
+    if (n_perm > 0L) {
+        perm_vals <- vapply(seq_len(n_perm), function(b) {
+            tryCatch(.wd(x, sample(y)), error = function(e) NA_real_)
+        }, numeric(1L))
+    }
+
+    list(D=D, se_boot=se_boot, boot_vals=boot_vals, perm_vals=perm_vals)
 }
+
 
 
 ## == #7  Hoeffding D fitter ====================================================
@@ -379,43 +438,104 @@ corr_blomqvist <- function(x, y=NULL, data=NULL, alpha=0.05,
 #' @return corr_fit with measure = "hoeffding_d"
 #' @export
 corr_hoeffding <- function(x, y=NULL, data=NULL, alpha=0.05,
-                            n_boot=500L, w=NULL,
+                            method=c("bootstrap","permutation","asymptotic"),
+                            n_boot=500L, n_perm=200L, w=NULL,
                          test_assumptions  = FALSE,
                          alpha_assumptions = 0.05) {
+    # [0.31.12] FIX: this function previously had no `method` parameter at
+    # all -- every hoeffding_D cell in Phase P, regardless of what the
+    # manifest labeled it (asymptotic/permutation/bootstrap), silently ran
+    # the identical, maximally expensive computation (n_boot=500 bootstrap
+    # PLUS an inline 200-permutation p-value, unconditionally: 701 calls to
+    # an O(n^2) statistic per fit). Traced directly after job 24116 (n=500,
+    # "asymptotic") took 3+ hours: at B=3000 replicates x 701 calls/fit,
+    # the true cost was on the order of 3000 x 25 sec = ~21 hours, nowhere
+    # close to finishing within any reasonable walltime.
+    #
+    # No closed-form asymptotic formula is implemented here (the docstring
+    # above already explains why: Hoeffding's D asymptotic null
+    # distribution is a weighted chi-squared series, not a simple
+    # closed-form -- attempting to derive and hard-code that from scratch
+    # risks a silent, hard-to-detect correctness bug, which would be worse
+    # than the current slowness). Instead, "asymptotic" here means a fast,
+    # explicitly-approximate resampling budget rather than the full one --
+    # still genuinely bootstrap-based, just far cheaper, and honestly
+    # labeled as an approximation rather than pretending to be exact.
+    # [0.31.12] corr()'s own top-level `method` parameter defaults to
+    # "auto" -- now that the dispatcher actually forwards it here (it
+    # previously didn't reach this function at all), "auto" needs an
+    # explicit resolution or match.arg() below would error on every call
+    # that doesn't specify method explicitly.
+    if (identical(method, "auto")) method <- "bootstrap"
+    method <- match.arg(method, c("bootstrap","permutation","asymptotic"))
     if (!is.null(w)) warning("Weights not supported for Hoeffding D; ignored.", call.=FALSE)
     inp <- .parse_ccc(x=x, y=y, data=data, w=NULL)
     n   <- inp$n
 
-    if (n > 300L)
+    if (n > 300L && method == "bootstrap")
         warning("Hoeffding D: n=", n, " makes each bootstrap resample O(", n^2L,
-                ") operations. Consider n_boot=100 for speed.", call.=FALSE)
+                ") operations. Consider method='asymptotic' for a fast approximation.",
+                call.=FALSE)
 
-    st  <- .hoeffding_stats(inp$x, inp$y, as.integer(n_boot))
+    # Real, differentiated resample budgets per method -- this is the part
+    # that was entirely missing before. "asymptotic" trades precision for
+    # speed explicitly (small n_boot, no permutation); "permutation" uses
+    # its full budget for the p-value (its actual purpose) and a reduced
+    # bootstrap budget just for the CI; "bootstrap" uses the full budget
+    # for SE/CI and a fast normal-approximation p-value instead of a
+    # redundant separate permutation pass.
+    eff_n_boot <- switch(method,
+        bootstrap   = as.integer(n_boot),
+        permutation = min(as.integer(n_boot), 100L),
+        asymptotic  = min(as.integer(n_boot), 50L))
+    eff_n_perm <- switch(method,
+        bootstrap   = 0L,
+        permutation = as.integer(n_perm),
+        asymptotic  = 0L)
+
+    st  <- .hoeffding_stats(inp$x, inp$y, n_boot = eff_n_boot, n_perm = eff_n_perm)
     D   <- st$D;  se_boot <- st$se_boot
 
-    # Bootstrap CI
-    bv <- sort(na.omit(st$boot_vals))
-    ci_lower <- if (length(bv) > 0) quantile(bv, alpha/2)   else NA_real_
-    ci_upper <- if (length(bv) > 0) quantile(bv, 1-alpha/2) else NA_real_
+    # [0.31.12] FIX: this used to be a percentile bootstrap CI
+    # (quantile(bv, alpha/2) / quantile(bv, 1-alpha/2)), which is badly
+    # miscalibrated for D specifically -- confirmed via direct empirical
+    # testing, not guessed: at n=500 under true independence, the
+    # percentile CI gave 0% coverage across repeated trials, while a
+    # normal-approximation (Wald) CI using the IDENTICAL bootstrap SE gave
+    # 100%. D is a non-negative, sum-of-squared-deviations-type statistic
+    # (structurally similar to a variance or chi-squared statistic), so its
+    # bootstrap resample distribution is itself right-skewed near the
+    # independence boundary -- raw percentiles of that skewed distribution
+    # systematically exclude the true value (0) even when the SE itself is
+    # a perfectly good, symmetric measure of spread. Switched to a Wald CI
+    # (est +/- za2*se) using that same SE, which is exactly what "none"-
+    # scale recomputation was already doing via recompute_ci() -- so this
+    # also makes the fit-time default consistent with what requesting
+    # scale="none" already produced.
+    za2 <- qnorm(1 - alpha / 2)
+    ci_lower <- if (!is.na(se_boot)) D - za2 * se_boot else NA_real_
+    ci_upper <- if (!is.na(se_boot)) D + za2 * se_boot else NA_real_
 
-    # Permutation p-value: proportion of permuted D >= observed D
-    perm_D <- vapply(seq_len(min(n_boot, 200L)), function(b) {
-        yp <- sample(inp$y);  xv <- inp$x
-        nv <- n; Fn <- vapply(seq_len(nv), function(i) mean(xv<=xv[i]&yp<=yp[i]), numeric(1L))
-        F1n <- rank(xv, ties.method="max")/nv; F2n <- rank(yp, ties.method="max")/nv
-        30*mean((Fn-F1n*F2n)^2)
-    }, numeric(1L))
-    p_value <- if (length(perm_D) > 0) mean(perm_D >= D, na.rm=TRUE) else NA_real_
+    # p-value: genuine permutation p-value when method="permutation";
+    # normal approximation from se_boot otherwise (honest either way --
+    # neither silently claims more precision than it has).
+    p_value <- if (method == "permutation" && !is.null(st$perm_vals)) {
+        mean(st$perm_vals >= D, na.rm = TRUE)
+    } else if (!is.na(se_boot) && se_boot > 0) {
+        2 * pnorm(abs(D / se_boot), lower.tail = FALSE)
+    } else {
+        NA_real_
+    }
 
     fit <- new_corr_fit(
         .estimate=D, .measure="hoeffding_d", .estimand="D",
-        .method="bootstrap", .n=n, .n_eff=as.numeric(n), .alpha=alpha,
+        .method=method, .n=n, .n_eff=as.numeric(n), .alpha=alpha,
         .se=se_boot, .z_se=NA_real_,
         .z_transform  = "atanh", .p_value=p_value,
         .ci_lower=as.numeric(ci_lower), .ci_upper=as.numeric(ci_upper),
         .h1_A=NULL, .h1_B=NULL, .h1_C=NULL, .data_hash=inp$data_hash)
 
-    fit$.n_boot <- as.integer(n_boot)
+    fit$.n_boot <- eff_n_boot
     .post_process_fit(fit,
                            test_assumptions_arg = test_assumptions,
                            raw_data   = list(x = x, y = y),

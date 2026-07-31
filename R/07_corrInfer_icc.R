@@ -274,7 +274,7 @@
 .h1_icc <- function(Y_mat, icc_fn, icc_full) {
     n_s <- nrow(Y_mat)
     jack <- vapply(seq_len(n_s),
-                   function(i) icc_fn(Y_mat[-i, drop=FALSE]),
+                   function(i) icc_fn(Y_mat[-i, , drop=FALSE]),
                    numeric(1L))
     (n_s - 1L) * (icc_full - jack)
 }

@@ -65,8 +65,18 @@ recompute_ci <- function(fit, level = 0.95,
         return(c(lower = NA_real_, upper = NA_real_))
     }
 
-    has_z   <- !is.na(fit$.z_se) && fit$.z_se > 0
-    has_se  <- !is.na(fit$.se)   && fit$.se   > 0
+    # [0.31.11] FIX: these gate CI construction (not the p-value test in
+    # test.corr_fit(), which correctly keeps a strict >0 requirement --
+    # dividing a z-statistic by 0 is genuinely undefined). Using strict >0
+    # here meant that whenever se/z_se was exactly 0 (the genuine zero-
+    # variance case fixed elsewhere this version) AND a scale/alpha mismatch
+    # forced a fall-through past the bootstrap fast-path, has_se was FALSE,
+    # so the bootstrap branch's `if (has_se) {...} else stop(...)` threw a
+    # real R error on every replicate -- caught live via cluster testing as
+    # a sudden H_unknown spike for gk_tau bootstrap fits requesting
+    # transform="none" at truth=0 (100% invalid_rate, all n).
+    has_z   <- !is.na(fit$.z_se) && fit$.z_se >= 0
+    has_se  <- !is.na(fit$.se)   && fit$.se   >= 0
     is_boot <- isTRUE(fit$.method == "bootstrap")
 
     # Effective transform: read from fit, allow scale override
@@ -80,26 +90,57 @@ recompute_ci <- function(fit, level = 0.95,
     # -- Bootstrap: stored bounds at fit-time alpha ----------------------------
     if (is_boot) {
         stored_alpha <- fit$.alpha %||% 0.05
-        if (isTRUE(all.equal(alpha, stored_alpha)))
+        alpha_matches <- isTRUE(all.equal(alpha, stored_alpha))
+        # [0.31.11] FIX: previously this shortcut fired whenever alpha_matches
+        # alone was true, ignoring any scale override entirely -- since
+        # alpha_matches is true in virtually every simulation call (both
+        # fit-time and request-time default to 0.05), a requested scale
+        # different from the fit's own stored z_transform was silently
+        # dropped whenever the fit succeeded, for every bootstrap-method fit
+        # across every measure. zt above already reflects the resolved
+        # scale (fit's own z_transform, or the override if one was given),
+        # so comparing it against what's actually stored tells us whether
+        # the shortcut is actually valid.
+        scale_matches <- identical(zt, fit$.z_transform %||% "none")
+        if (alpha_matches && scale_matches)
             return(c(lower = unname(fit$.ci_lower), upper = unname(fit$.ci_upper)))
         if (has_se) {
-            warning(
-                "recompute_ci: bootstrap CI stored at alpha = ", stored_alpha,
-                " but level = ", level, " requested.\n",
-                "  Using stored SE with transform = '", zt, "' as fallback.\n",
-                "  Refit with method = 'delta' or 'Hawkins' for exact level control.",
-                call. = FALSE
-            )
+            if (!alpha_matches) {
+                warning(
+                    "recompute_ci: bootstrap CI stored at alpha = ", stored_alpha,
+                    " but level = ", level, " requested.\n",
+                    "  Using stored SE with transform = '", zt, "' as fallback.\n",
+                    "  Refit with method = 'delta' or 'Hawkins' for exact level control.",
+                    call. = FALSE
+                )
+            }
             ci <- .apply_transform_ci(est, fit$.se, fit$.z_se, zt, alpha,
                                        fit$.ha %||% "two-sided")
             return(c(lower = ci$lower, upper = ci$upper))
         }
-        stop(
+        # [0.31.11] FIX: previously this was `stop()` -- a hard, uncaught
+        # error thrown on every replicate. But a bootstrap fit with NO se
+        # stored at all (as opposed to se==0, the genuine-zero-variance case
+        # fixed elsewhere) usually reflects a pre-existing, unrelated
+        # limitation: gk_tau/gk_lambda/theil_u's bootstrap methods require
+        # raw row/column data and refuse to run against a pre-tabulated
+        # table (the simulation harness always calls with one), leaving
+        # .se genuinely NA rather than 0. Recomputation under any scale is
+        # then simply impossible -- but that was already true before this
+        # version's fix, and used to resolve as a silent NA (the fast-path
+        # returned the already-NA stored bounds whenever alpha matched,
+        # which was virtually always). Preserve that same graceful-NA
+        # behavior here instead of newly turning it into a thrown error --
+        # only warn once so it's visible without crashing every replicate.
+        if (alpha_matches)
+            return(c(lower = unname(fit$.ci_lower), upper = unname(fit$.ci_upper)))
+        warning(
             "recompute_ci: bootstrap fit has no SE stored and level differs ",
-            "from fit-time alpha (", stored_alpha, ").\n",
+            "from fit-time alpha (", stored_alpha, "); returning NA.\n",
             "  Refit with method = 'delta' or 'Hawkins' to change the CI level.",
             call. = FALSE
         )
+        return(c(lower = NA_real_, upper = NA_real_))
     }
 
     # -- Boundary guard --------------------------------------------------------
@@ -227,9 +268,29 @@ ci.corr_fit <- function(x, level = 0.95,
     req_alpha    <- 1 - level
     level_matches <- isTRUE(all.equal(req_alpha, stored_alpha, tolerance = 1e-10))
 
-    # -- Return stored bounds when level matches and they are available ---------
+    # [0.31.11] FIX: this fast-path previously fired whenever level_matches
+    # alone was true, regardless of what `scale` was actually requested --
+    # since level_matches is true in virtually every call (both fit-time and
+    # request-time default to alpha=0.05), any scale/transform request that
+    # differed from the fit's own internal default (x$.z_transform) was
+    # silently ignored whenever the fit-time CI happened to succeed
+    # (non-NA), which is nearly always. Confirmed empirically across all 28
+    # measures in the Phase P validation campaign: median relative width
+    # difference between transform="logit"/"atanh" and transform="none" was
+    # 0.02%-0.29% everywhere -- pure Monte Carlo noise, not a real
+    # methodological difference, for every measure using this code path,
+    # not only the three (gk_lambda/gk_tau/theil_u) originally investigated.
+    #
+    # scale == NA here means the caller asked for "auto" (i.e. "whatever the
+    # fit already used is fine") -- the shortcut remains valid in that case.
+    # Any other explicit scale must match what's actually stored
+    # (x$.z_transform) for the shortcut to be valid; otherwise fall through
+    # to recompute_ci(), which honors the request correctly.
+    scale_matches <- is.na(scale) || identical(scale, x$.z_transform %||% NA_character_)
+
+    # -- Return stored bounds when level AND scale match, and available ---------
     has_stored <- !is.na(x$.ci_lower) && !is.na(x$.ci_upper)
-    if (level_matches && has_stored)
+    if (level_matches && has_stored && scale_matches)
         return(c(lower = unname(x$.ci_lower), upper = unname(x$.ci_upper)))
 
     # -- Recompute from stored sufficient statistics ---------------------------

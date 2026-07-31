@@ -475,7 +475,9 @@ corr_yule_q <- function(data   = NULL,
                          alpha  = 0.05,
                          method = c("auto","delta","Hawkins","bootstrap"),
                          ha     = c("two-sided","greater","less"),
-                         w      = NULL) {
+                         w      = NULL,
+                         test_assumptions  = FALSE,
+                         alpha_assumptions = 0.05) {
     method <- match.arg(method)
     ha     <- match.arg(ha)
 
@@ -602,7 +604,9 @@ corr_yule_y <- function(data   = NULL,
                          alpha  = 0.05,
                          method = c("auto","delta","Hawkins","bootstrap"),
                          ha     = c("two-sided","greater","less"),
-                         w      = NULL) {
+                         w      = NULL,
+                         test_assumptions  = FALSE,
+                         alpha_assumptions = 0.05) {
     method <- match.arg(method)
     ha     <- match.arg(ha)
 

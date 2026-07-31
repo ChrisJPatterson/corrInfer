@@ -435,27 +435,39 @@ size <- function(x, power = 0.80, r0 = 0, r1 = NULL, alpha = NULL, ...)
     eps  <- .Machine$double.eps^0.5
     za2  <- qnorm(1 - alpha / if (ha == "two-sided") 2 else 1)
 
+    # [0.31.11] FIX: all three branches below previously required se/z_se
+    # STRICTLY > 0, discarding an exact-zero (genuinely zero sampling
+    # variability) as NA rather than returning a valid zero-width CI at the
+    # point estimate. Same root cause and fix as the gk_lambda/gk_tau/
+    # theil_u se==0 issue in 03_corrInfer_gk.R, found here independently
+    # since this shared function is the actual CI-construction endpoint
+    # reached via recompute_ci() for every measure, not just those three.
+    # p_value is deliberately left requiring a strictly positive SE --
+    # a z-statistic divided by 0 is genuinely undefined, unlike the CI.
+
     # -- atanh / Fisher z -----------------------------------------------------
-    if (transform == "atanh" && !is.na(z_se) && z_se > 0 &&
+    if (transform == "atanh" && !is.na(z_se) && z_se >= 0 &&
         !is.na(estimate) && abs(estimate) < 1 - eps) {
         z_est <- atanh(estimate)
-        pv    <- switch(ha,
+        pv    <- if (z_se > 0) switch(ha,
             "two-sided" = 2 * pnorm(abs(z_est) / z_se, lower.tail = FALSE),
             "greater"   = pnorm(z_est / z_se, lower.tail = FALSE),
-            "less"      = pnorm(z_est / z_se))
+            "less"      = pnorm(z_est / z_se)) else NA_real_
+        if (z_se == 0) return(list(lower = estimate, upper = estimate, p_value = pv))
         return(list(lower   = tanh(z_est - za2 * z_se),
                     upper   = tanh(z_est + za2 * z_se),
                     p_value = pv))
     }
 
     # -- logit ----------------------------------------------------------------
-    if (transform == "logit" && !is.na(z_se) && z_se > 0 &&
+    if (transform == "logit" && !is.na(z_se) && z_se >= 0 &&
         !is.na(estimate) && estimate > eps && estimate < 1 - eps) {
         lgt  <- log(estimate / (1 - estimate))
-        pv   <- switch(ha,
+        pv   <- if (z_se > 0) switch(ha,
             "two-sided" = 2 * pnorm(abs(lgt) / z_se, lower.tail = FALSE),
             "greater"   = pnorm(lgt / z_se, lower.tail = FALSE),
-            "less"      = pnorm(lgt / z_se))
+            "less"      = pnorm(lgt / z_se)) else NA_real_
+        if (z_se == 0) return(list(lower = estimate, upper = estimate, p_value = pv))
         expit <- function(x) 1 / (1 + exp(-x))
         return(list(lower   = expit(lgt - za2 * z_se),
                     upper   = expit(lgt + za2 * z_se),
@@ -463,11 +475,12 @@ size <- function(x, power = 0.80, r0 = 0, r1 = NULL, alpha = NULL, ...)
     }
 
     # -- none / fallback: raw scale --------------------------------------------
-    if (!is.na(se) && se > 0 && !is.na(estimate)) {
-        pv <- switch(ha,
+    if (!is.na(se) && se >= 0 && !is.na(estimate)) {
+        pv <- if (se > 0) switch(ha,
             "two-sided" = 2 * pnorm(abs(estimate) / se, lower.tail = FALSE),
             "greater"   = pnorm(estimate / se, lower.tail = FALSE),
-            "less"      = pnorm(estimate / se))
+            "less"      = pnorm(estimate / se)) else NA_real_
+        if (se == 0) return(list(lower = estimate, upper = estimate, p_value = pv))
         return(list(lower   = estimate - za2 * se,
                     upper   = estimate + za2 * se,
                     p_value = pv))

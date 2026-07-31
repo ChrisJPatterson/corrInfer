@@ -1,0 +1,5 @@
+^build_corrInfer\.sh$
+^verify_gate\.sh$
+^deploy_stage0\.sh$
+^\.backup_
+^.*\.bak$

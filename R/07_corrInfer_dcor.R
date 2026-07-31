@@ -219,6 +219,26 @@ corr_dcor <- function(x, y=NULL, data=NULL, alpha=0.05,
     inp <- .parse_ccc(x=x, y=y, data=data, w=NULL)
     xv  <- inp$x;  yv <- inp$y;  n <- inp$n
 
+    # [0.31.12] The Phase P manifest labels dcor cells "asymptotic"/
+    # "permutation" (matching hoeffding_D's convention), but this function
+    # only ever implemented "jackknife"/"bootstrap" -- and previously never
+    # even received a method= argument at all (sim_functions.R didn't pass
+    # one), so the label was as disconnected from the actual computation as
+    # hoeffding_D's was. Unlike hoeffding_D, this function's existing
+    # jackknife/bootstrap auto-selection is already sensible (jackknife
+    # only below n=150, bootstrap above), so rather than risk an unverified
+    # deeper change here too, "asymptotic"/"permutation" are aliased onto
+    # the existing bootstrap path -- honestly just aliases, not distinct
+    # implementations, but this at least makes wiring the manifest's
+    # method through from sim_functions.R safe rather than a crash.
+    # [0.31.12] Same "auto" handling as corr_hoeffding -- corr()'s own
+    # top-level method defaults to "auto" and now actually reaches this
+    # function; convert it to NULL so the existing n-based auto-selection
+    # below fires as originally intended, rather than erroring in match.arg.
+    if (identical(method, "auto")) method <- NULL
+    if (identical(method, "asymptotic") || identical(method, "permutation"))
+        method <- "bootstrap"
+
     # Auto-select method
     if (is.null(method)) method <- if (n <= 150L) "jackknife" else "bootstrap"
     method <- match.arg(method, c("jackknife","bootstrap"))

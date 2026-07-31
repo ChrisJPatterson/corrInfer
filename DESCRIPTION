@@ -2,7 +2,7 @@ Package: corrInfer
 Type: Package
 Title: Statistical Inference for Correlation Coefficients Across
         Variable Types
-Version: 0.25.9
+Version: 0.31.14
 Date: 2026-06-10
 Authors@R: person(
     given   = "Chris",
@@ -23,7 +23,7 @@ Suggests: generics, digest, testthat (>= 3.0.0), knitr, rmarkdown
 URL: https://github.com/chrisp-igc/corrInfer
 BugReports: https://github.com/chrisp-igc/corrInfer/issues
 NeedsCompilation: no
-Packaged: 2026-06-11 05:35:56 UTC; root
+Packaged: 2026-06-25 03:28:50 UTC; root
 Author: Chris Patterson [aut, cre] (University of Southern California, Imaging
     Genomics Center)
 Maintainer: Chris Patterson <patterson@usc.edu>

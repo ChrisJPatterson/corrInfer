@@ -186,9 +186,23 @@
         if (n_new == 0L) return(NA_real_)
         tryCatch({
             chi2 <- suppressWarnings(chisq.test(new_tab, correct = FALSE)$statistic)
-            V_hat <- sqrt(chi2 / (n_new * minrc))
+            # [0.31.13] FIX: previously computed V_hat = sqrt(chi2/(n_new*minrc))
+            # FIRST, then for V_bc did
+            # sqrt(max(0, V_hat^2 - df/(n_new-1)) / minrc) -- this subtracts the
+            # bias term from V_hat^2 = phi2/minrc (already divided by minrc
+            # once), then divides by minrc AGAIN. Confirmed via direct
+            # comparison against .cramers_v_bc() (the correct implementation,
+            # used elsewhere in this file for the delta method): on identical
+            # inputs (phi2=0.15, r=cc=3, n=500), the old formula gave 0.183
+            # vs the correct 0.267 -- a systematic ~31% underestimate baked
+            # into every single bootstrap resample, which is exactly why this
+            # never improved with more n or more resamples: the same wrong
+            # formula was applied identically every time. Now calls the
+            # already-correct function directly instead of reimplementing it.
+            phi2 <- chi2 / n_new
+            V_hat <- sqrt(phi2 / minrc)
             if (estimand == "V_bc") {
-                V_hat <- sqrt(max(0, V_hat^2 - (r-1L)*(cc-1L)/(n_new-1L)) / minrc)
+                V_hat <- .cramers_v_bc(phi2, r, cc, n_new) %||% NA_real_
             }
             unname(V_hat)
         }, error = function(e) NA_real_)
@@ -844,17 +858,28 @@ ci.corr_fit <- function(x, level = 0.95,
         stored_ok <- !is.na(x$.ci_lower) && !is.na(x$.ci_upper)
         level_matches <- isTRUE(all.equal(alpha, x$.alpha %||% 0.05, tol = 1e-10))
 
-        # Return stored bounds when level matches fit-time alpha
-        if (level_matches && stored_ok)
+        # [0.31.11] FIX: previously returned stored bounds whenever
+        # level_matches alone was true, ignoring any explicit scale request
+        # entirely -- identical bug (and identical fix) to the general
+        # ci.corr_fit() in 02_corrInfer_inference.R and the fast-path check
+        # applied there. Also: an explicit scale="none" request used to be
+        # silently overridden by the logit-first priority ordering below
+        # (Priority 1 always ran whenever a valid logit SE existed,
+        # regardless of what scale was actually asked for) -- now an
+        # explicit "none" skips straight to the raw-scale priority instead.
+        scale_matches <- identical(scale, "auto") ||
+                          identical(scale, x$.z_transform %||% NA_character_)
+        if (level_matches && stored_ok && scale_matches)
             return(c(lower = unname(x$.ci_lower),
                      upper = unname(x$.ci_upper)))
 
         za2 <- qnorm(1 - alpha / 2)
         V   <- x$.estimate
+        want_none <- identical(scale, "none")
 
-        # Priority 1: logit CI
+        # Priority 1: logit CI (skipped entirely if "none" was explicitly requested)
         # .z_se stores SE_V / (V\u00b7(1-V)) = logit-scale SE for cramers_v fits
-        if (!is.na(x$.z_se) && x$.z_se > 0 &&
+        if (!want_none && !is.na(x$.z_se) && x$.z_se > 0 &&
             !is.na(V) && V > .Machine$double.eps &&
             V < 1 - .Machine$double.eps) {
             logit_V <- log(V / (1 - V))
@@ -862,8 +887,12 @@ ci.corr_fit <- function(x, level = 0.95,
                      upper = 1 / (1 + exp(-(logit_V + za2 * x$.z_se)))))
         }
 
-        # Priority 2: simple delta method (boundary or logit_se unavailable)
-        if (!is.na(x$.se) && x$.se > 0) {
+        # Priority 2: simple delta method (boundary, logit_se unavailable,
+        # OR "none" was explicitly requested). [0.31.11] se==0 now gives a
+        # valid zero-width CI instead of being excluded by a strict se>0
+        # check, consistent with the same fix applied elsewhere this version.
+        if (!is.na(x$.se) && x$.se >= 0) {
+            if (x$.se == 0) return(c(lower = V, upper = V))
             return(c(lower = max(0, V - za2 * x$.se),
                      upper = min(1, V + za2 * x$.se)))
         }
@@ -876,11 +905,12 @@ ci.corr_fit <- function(x, level = 0.95,
             logit_se_recomp <- if (!is.na(V) && V > .Machine$double.eps &&
                                    V < 1 - .Machine$double.eps)
                 se_recomp / (V * (1 - V)) else NA_real_
-            if (!is.na(logit_se_recomp) && logit_se_recomp > 0) {
+            if (!want_none && !is.na(logit_se_recomp) && logit_se_recomp > 0) {
                 logit_V <- log(V / (1 - V))
                 return(c(lower = 1 / (1 + exp(-(logit_V - za2 * logit_se_recomp))),
                          upper = 1 / (1 + exp(-(logit_V + za2 * logit_se_recomp)))))
             }
+            if (se_recomp == 0) return(c(lower = V, upper = V))
             return(c(lower = max(0, V - za2 * se_recomp),
                      upper = min(1, V + za2 * se_recomp)))
         }
@@ -899,10 +929,20 @@ ci.corr_fit <- function(x, level = 0.95,
     req_alpha     <- 1 - level
     level_matches <- isTRUE(all.equal(req_alpha, stored_alpha, tolerance = 1e-10))
     has_stored    <- !is.na(x$.ci_lower) && !is.na(x$.ci_upper)
-    if (level_matches && has_stored)
+    # [0.31.11] FIX: same scale-matching check as above and as the general
+    # ci.corr_fit() -- previously missing here entirely, so ANY measure whose
+    # fit reached this generic tail (i.e. everything except cramers_v, since
+    # this duplicate definition is the one that's actually active due to file
+    # load order) had its transform/scale request silently ignored whenever
+    # the fit-time CI succeeded.
+    scale_matches <- identical(scale, "auto") ||
+                      identical(scale, x$.z_transform %||% NA_character_)
+    if (level_matches && has_stored && scale_matches)
         return(c(lower = x$.ci_lower, upper = x$.ci_upper))
-    # For non-Cram\u00e9r's V fits: use stored .z_transform (pass scale=NA for auto)
-    eff_scale <- if (scale == "auto" || scale == "logit") NA else scale
+    # [0.31.11] FIX: this previously mapped an explicit scale="logit" request
+    # to NA (treated identically to "auto"), silently ignoring it too --
+    # only "auto" should resolve to NA (meaning "use whatever's stored").
+    eff_scale <- if (scale == "auto") NA else scale
     recompute_ci(x, level = level, scale = eff_scale)
 }
 

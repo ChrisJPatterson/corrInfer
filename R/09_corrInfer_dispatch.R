@@ -121,27 +121,33 @@ corr <- function(data = NULL, ..., measure = "mcc",
     ))
 
     switch(measure,
-        # -- Confusion-matrix / categorical measures -------------------------
-        mcc           = corr_mcc(data = data, ...),
-        cramers_v     = corr_cramers_v(data = data, ...),
-        kappa         = corr_kappa(data = data, ...),
-        gk_lambda     = corr_gk_lambda(data = data, ...),
-        gk_tau        = corr_gk_tau(data = data, ...),
-        theil_u       = corr_theil_u(data = data, ...),
-        tetrachoric   = corr_tetrachoric(data = data, ...),
-        yule_q        = corr_yule_q(data = data, ...),
-        yule_y        = corr_yule_y(data = data, ...),
+        # -- Confusion-matrix / categorical measures (all accept method=) -----
+        mcc           = corr_mcc(data = data, method = method, ...),
+        cramers_v     = corr_cramers_v(data = data, method = method, ...),
+        kappa         = corr_kappa(data = data, method = method, ...),
+        gk_lambda     = corr_gk_lambda(data = data, method = method, ...),
+        gk_tau        = corr_gk_tau(data = data, method = method, ...),
+        theil_u       = corr_theil_u(data = data, method = method, ...),
+        tetrachoric   = corr_tetrachoric(data = data, method = method, ...),
+        yule_q        = corr_yule_q(data = data, method = method, ...),
+        yule_y        = corr_yule_y(data = data, method = method, ...),
 
-        # -- Ordinal measures ------------------------------------------------
-        tau_b         = corr_tau_b(data[[1L]], data[[2L]], ...),
-        tau_c         = corr_tau_c(data[[1L]], data[[2L]], ...),
-        somers_d      = corr_somers_d(data[[1L]], data[[2L]], ...),
-        gk_gamma      = corr_gk_gamma(data[[1L]], data[[2L]], ...),
+        # -- Ordinal measures (accept method= and transform=) ----------------
+        tau_b         = corr_tau_b(data[[1L]], data[[2L]],
+                                   method = method, transform = transform, ...),
+        tau_c         = corr_tau_c(data[[1L]], data[[2L]],
+                                   method = method, transform = transform, ...),
+        somers_d      = corr_somers_d(data[[1L]], data[[2L]],
+                                      method = method, transform = transform, ...),
+        gk_gamma      = corr_gk_gamma(data[[1L]], data[[2L]],
+                                      method = method, ...),
 
-        # -- Rank / continuous ordinal ----------------------------------------
-        spearman      = corr_spearman(data[[1L]], data[[2L]], ...),
+        # -- Spearman (accepts method= and transform=) -----------------------
+        spearman      = corr_spearman(data[[1L]], data[[2L]],
+                                      method = method, transform = transform, ...),
 
-        # -- Polychoric / polyserial (special routing) ------------------------
+        # -- Polychoric / polyserial -----------------------------------------
+        # polychoric accepts method= (two-step vs ML); polyserial does NOT
         polychoric    = {
             if (is.data.frame(data))
                 corr_polychoric(data = data, ...)
@@ -154,28 +160,28 @@ corr <- function(data = NULL, ..., measure = "mcc",
         },
         polyserial    = corr_polyserial(data[[1L]], data[[2L]], ...),
 
-        # -- Biserial family -------------------------------------------------
+        # -- Biserial family (NO method= parameter) --------------------------
         point_biserial = corr_point_biserial(data[[1L]], data[[2L]], ...),
         biserial       = corr_biserial(data[[1L]], data[[2L]], ...),
         rank_biserial  = corr_rank_biserial(data[[1L]], data[[2L]], ...),
 
-        # -- Continuous measures ----------------------------------------------
+        # -- Continuous measures (NO method= parameter) ----------------------
         eta            = corr_eta(data[[1L]], data[[2L]], estimand = "eta", ...),
         eta_sq         = corr_eta(data[[1L]], data[[2L]], ...),
         pearson        = corr_pearson(data[[1L]], data[[2L]], ...),
         partial_r      = corr_partial(data[[1L]], data[[2L]], data[[3L]], ...),
         semi_partial_r = corr_semi_partial(data[[1L]], data[[2L]], data[[3L]], ...),
 
-        # -- Agreement / reliability ------------------------------------------
+        # -- Agreement / reliability (NO method= parameter) ------------------
         icc            = corr_icc(data, ...),
         ccc            = corr_ccc(data[[1L]], data[[2L]], ...),
 
-        # -- Dependence measures ----------------------------------------------
+        # -- Dependence measures (NO method= parameter) ----------------------
         blomqvist      = corr_blomqvist(data[[1L]], data[[2L]], ...),
-        hoeffding_d    = corr_hoeffding(data[[1L]], data[[2L]], ...),
-        dcor           = corr_dcor(data[[1L]], data[[2L]], ...),
+        hoeffding_d    = corr_hoeffding(data[[1L]], data[[2L]], method = method, ...),
+        dcor           = corr_dcor(data[[1L]], data[[2L]], method = method, ...),
 
-        # -- Survival concordance ---------------------------------------------
+        # -- Survival concordance (NO method= parameter) ---------------------
         auc_delong     = corr_auc(data[[1L]], data[[2L]], data[[3L]], ...),
         harrell_c      = corr_harrell(data[[1L]], data[[2L]], data[[3L]], ...),
         uno_c          = corr_uno(data[[1L]], data[[2L]], data[[3L]], ...)

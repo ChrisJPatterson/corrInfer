@@ -485,17 +485,28 @@ print.corr_assumptions <- function(x, ...) {
 #' @export
 format.corr_assumptions <- function(x, compact = FALSE, ...) {
     if (compact) {
+        # [0.31.13] Report passed_significance and passed_effect_size
+        # separately rather than the collapsed t$passed verdict, which
+        # previously let the effect-size heuristic silently override the
+        # actual significance test whenever both were available (confirmed
+        # concretely: genuine exponential data with Shapiro-Wilk p=5.19e-12
+        # still reported as overall PASS, since |skewness|/|kurtosis| fell
+        # under the lenient effect-size thresholds). Both sub-verdicts are
+        # now visible independently, so they can be compared against each
+        # other across cells rather than collapsed into one number that
+        # hides which criterion actually drove the result. NA is preserved
+        # as N/A for whichever sub-verdict genuinely doesn't apply to a
+        # given test (e.g. the MCC structural checks only ever compute an
+        # effect-size verdict, never a significance one).
+        .fmt_subverdict <- function(v) if (is.na(v)) "N/A" else if (v) "PASS" else "FAIL"
         parts <- vapply(names(x$tests), function(nm) {
             t <- x$tests[[nm]]
-            if (is.na(t$passed))     paste0(nm, ":N/A")
-            else if (t$passed)       paste0(nm, ":PASS")
-            else {
-                detail <- if (!is.na(t$effect_value))
-                              sprintf("%s=%.2f", t$effect_label, t$effect_value)
-                          else if (!is.na(t$p_value))
-                              sprintf("p=%.3f", t$p_value)
-                          else ""
-                paste0(nm, ":FAIL(", detail, ")")
+            if (is.na(t$passed_significance) && is.na(t$passed_effect_size)) {
+                paste0(nm, ":N/A")
+            } else {
+                sprintf("%s:sig=%s,eff=%s", nm,
+                        .fmt_subverdict(t$passed_significance),
+                        .fmt_subverdict(t$passed_effect_size))
             }
         }, character(1))
         if (length(parts) == 0L) return("no_tests")

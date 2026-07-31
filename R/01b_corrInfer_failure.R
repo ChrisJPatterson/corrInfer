@@ -56,6 +56,19 @@
         all(dphi == 0, na.rm = TRUE))
         return("B2_degenerate_gradient")
 
+    # B2 (broadened, 0.31.11) — near-null-space gradient: dphi is nonzero
+    # entrywise but the quadratic form dphi'Sigma*dphi still collapsed to a
+    # non-positive/NA value (se is NA) for a delta-method fit. This catches
+    # the same underlying degeneracy as the strict all-zero check above
+    # (e.g. a near-uniform small table producing a near-constant gradient
+    # that lies in Sigma's null space) without requiring every entry to be
+    # exactly zero. Previously fell through to H_unknown, obscuring cases
+    # that share the same root cause as B2_degenerate_gradient.
+    if (!is.null(dphi) && is.numeric(dphi) && length(dphi) > 0 &&
+        grepl("delta", meth, ignore.case = TRUE) &&
+        (is.null(se) || is.na(se) || se <= 0))
+        return("B2_degenerate_gradient")
+
     # C1 — lambda degenerate at 0
     if (grepl("lambda|gk_lambda", meas, ignore.case = TRUE) &&
         !is.na(est) && abs(est) < 1e-12 &&
