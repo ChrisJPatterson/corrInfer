@@ -301,6 +301,9 @@ corr_gk_lambda <- function(data      = NULL,
                          alpha_assumptions = 0.05) {
     .check_retired_method(method, "corr_gk()")
     method    <- match.arg(method)
+    # [0.31.31] OPEN-12: "auto" was declared and never resolved, leaving .method = "auto" and .se = NA.
+    # delta is the analytic default, with an internal bootstrap fallback when the closed form degenerates (reported as delta_boot_fallback).
+    if (identical(method, "auto")) method <- "delta"
     transform   <- match.arg(transform)
     direction <- match.arg(direction)
     ha        <- match.arg(ha)
@@ -574,6 +577,9 @@ corr_gk_tau <- function(data      = NULL,
                          test_assumptions  = FALSE,
                          alpha_assumptions = 0.05) {
     method    <- match.arg(method)
+    # [0.31.31] OPEN-12: "auto" was declared and never resolved, leaving .method = "auto" and .se = NA.
+    # delta is the analytic default.
+    if (identical(method, "auto")) method <- "delta"
     # [0.31.11] BUGFIX: this function never had a `transform` parameter at
     # all (unlike corr_gk_lambda, which does). The transform=="none" branch
     # added earlier this session referenced a bare `transform` name that
@@ -796,6 +802,9 @@ corr_theil_u <- function(data      = NULL,
     # NFS/node issue for this measure specifically.
     transform <- match.arg(transform)
     method    <- match.arg(method)
+    # [0.31.31] OPEN-12: "auto" was declared and never resolved, leaving .method = "auto" and .se = NA.
+    # delta is the analytic default; bootstrap requires raw data and falls back to delta for tab input.
+    if (identical(method, "auto")) method <- "delta"
     direction <- match.arg(direction)
     ha        <- match.arg(ha)
 

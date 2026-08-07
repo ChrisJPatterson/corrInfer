@@ -297,6 +297,9 @@ corr_kappa <- function(data     = NULL,
                          test_assumptions  = FALSE,
                          alpha_assumptions = 0.05) {
     method   <- match.arg(method)
+    # [0.31.31] OPEN-12: "auto" was declared and never resolved, leaving .method = "auto" and .se = NA.
+    # delta is the analytic default; Fleiss is the multi-rater variant.
+    if (identical(method, "auto")) method <- "delta"
     transform   <- match.arg(transform)
     .check_retired_method(method, "corr_kappa()")
     estimand <- match.arg(estimand)

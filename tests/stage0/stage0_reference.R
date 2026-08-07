@@ -197,7 +197,14 @@ s0_summary <- function() {
     cat("\n── FAILURES / ERRORS ──────────────────────────────────────────\n")
     print(f[, c("assertion_id","measure","reference","observed","abs_error","status","note")],
           row.names = FALSE)
-  } else cat("\nAll assertions passed.\n")
+  } else {
+    # Do not claim a clean sweep while registered failures are outstanding.
+    # "All assertions passed" next to 7 xfails is the kind of summary line
+    # people quote later without re-reading the table underneath it.
+    nx <- sum(r$status %in% c("xfail", "xdrift"))
+    if (nx) cat(sprintf("\nNo unregistered failures. %d expected failure(s) outstanding - see register below.\n", nx))
+    else    cat("\nAll assertions passed.\n")
+  }
   cat("\nmeasures covered :", length(unique(r$measure)), "\n")
   invisible(r)
 }

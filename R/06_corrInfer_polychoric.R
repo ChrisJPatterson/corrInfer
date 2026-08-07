@@ -690,7 +690,7 @@ corr_polychoric <- function(x      = NULL,
                              tab    = NULL,
                              n      = NULL,
                              alpha  = 0.05,
-                             method = c("two-step","ML"),
+                             method = c("auto","two-step","ML"),
                             transform   = c("auto","atanh","logit","none"),
                              ha     = c("two-sided","greater","less"),
                              n_boot = 2000L,
@@ -699,6 +699,23 @@ corr_polychoric <- function(x      = NULL,
                          alpha_assumptions = 0.05) {
     .check_retired_method(method, "corr_polychoric()")
     method <- match.arg(method)
+    # [0.31.25] "auto" added. corr() defaults method="auto", and the dispatcher
+
+    # now forwards it (it previously discarded method entirely, hiding a real
+
+    # two-step/ML axis). Without "auto" in this vocabulary the default call
+
+    # path errors. Resolved explicitly rather than left to fall through --
+
+    # OPEN-12 records nine measures that declare "auto" and never resolve it.
+
+    # Note an INVALID method such as "delta" still errors, which is correct:
+
+    # the manifest hands polychoric delta/Hawkins/bootstrap, and that should
+
+    # fail loudly rather than be silently coerced to two-step.
+
+    if (identical(method, "auto")) method <- "two-step"
     transform   <- match.arg(transform)
     ha     <- match.arg(ha)
 

@@ -67,7 +67,8 @@ OUT <- normalizePath(OUT, mustWork = TRUE)
 .oldwd <- getwd(); on.exit(setwd(.oldwd), add = TRUE)
 setwd(HERE)
 
-for (f in c("truth_registry.R", "stage0_reference.R", "stage0_assertions.R")) {
+for (f in c("truth_registry.R", "stage0_reference.R", "stage0_assertions.R",
+            "stage0_se_assertions.R", "stage0_xfail.R")) {
   if (!file.exists(f))
     stop("Stage 0 suite file missing: ", file.path(HERE, f),
          "\nAll four suite files must live in the same directory.", call. = FALSE)
@@ -75,8 +76,18 @@ for (f in c("truth_registry.R", "stage0_reference.R", "stage0_assertions.R")) {
 source(file.path(HERE, "truth_registry.R"))
 source(file.path(HERE, "stage0_reference.R"))
 source(file.path(HERE, "stage0_assertions.R"))
+source(file.path(HERE, "stage0_se_assertions.R"))
+source(file.path(HERE, "stage0_xfail.R"))
+
+# ── apply the expected-failure register BEFORE summarising ─────────────────
+# Order matters. s0_summary() and the registry refresh both branch on
+# status, so the register has to be applied first or an xfail would be
+# listed as a failure and, worse, a suppressed assertion could be written
+# into truth_registry.tsv as a verified truth.
+applied <- s0_apply_xfail()
 
 r <- s0_summary()
+s0_xfail_report(applied)
 
 # provenance stamped onto every row
 r$corrInfer_version <- PKG_VERSION
@@ -95,8 +106,24 @@ for (i in seq_len(nrow(r))) if (r$status[i] == "pass")
   tr_register(r$assertion_id[i], r$measure[i], r$quantity[i], r$fixture[i],
               r$reference[i], r$tolerance[i], r$provenance[i], r$source_ref[i])
 v <- tr_validate()
+# [0.31.32] A registry problem now GATES, where it previously printed a
+# warning and let the build proceed.
+#
+# Found the hard way at 0.31.31: DEFAULT-PATH-ALL-MEASURES cited a fixture
+# ("sweep") that was never registered, tr_validate() correctly refused to
+# write, and the run still reported "Stage 0 clean -- cleared for campaign
+# use" and exited 0. The registry sat silently STALE at 78 entries while
+# Stage 0 reported 84 assertions, and only a hand-read of the log caught it.
+#
+# That is a worse failure mode than a malformed xfail register, which already
+# gates: the xfail case is loud, this one is silent, and the registry is the
+# artefact a later reader consults to learn what was actually verified. Same
+# principle, applied consistently -- a register that cannot be written must
+# not certify.
+REGISTRY_OK <- (length(v$problems) == 0L)
 if (length(v$problems)) {
   cat("\nREGISTRY PROBLEMS:\n"); cat(paste0("  - ", v$problems, collapse = "\n"), "\n")
+  cat("  The registry was NOT written and is now stale. This gates the build.\n")
 } else {
   reg <- file.path(HERE, "..", "..", "inst", "extdata", "truth_registry.tsv")
   dir.create(dirname(reg), recursive = TRUE, showWarnings = FALSE)
@@ -105,27 +132,29 @@ if (length(v$problems)) {
       sprintf("(%d entries)\n", v$n_entries))
 }
 
+
+# A registry that could not be written gates, exactly as a malformed xfail
+# register does.
+if (!REGISTRY_OK) {
+  cat("\n*** Stage 0 BLOCKED: the truth registry could not be written.\n")
+  cat("    Every assertion may have passed, but the provenance record\n")
+  cat("    would be silently stale. Fix the registry, then re-run.\n")
+  quit(status = 2L)
+}
 # ── exit status gates the pipeline ─────────────────────────────────────────
 # FAIL-CLOSED: a gate that passes while running zero checks is worse than no
 # gate. Require a minimum assertion count and a minimum measure count, so a
 # silently-empty assertions file halts the build instead of clearing it.
-MIN_ASSERTIONS <- 26L
-MIN_MEASURES   <- 19L
-n_ass <- nrow(r)
-n_mes <- length(unique(r$measure))
-if (n_ass < MIN_ASSERTIONS || n_mes < MIN_MEASURES) {
-  cat("\nStage 0 ABORTED: suite did not run to full size.\n")
-  cat("  assertions ran :", n_ass, "(require >=", MIN_ASSERTIONS, ")\n")
-  cat("  measures ran   :", n_mes, "(require >=", MIN_MEASURES, ")\n")
-  cat("  A shrinking suite means assertions were silently dropped, not that\n")
-  cat("  the package got better. Raise the minimums only when adding coverage.\n")
-  quit(status = 2L)
-}
+MIN_ASSERTIONS <- 86L
+MIN_MEASURES   <- 23L
 
-nbad <- sum(r$status %in% c("FAIL", "error"))
-if (nbad > 0L) {
-  cat("\nStage 0 FAILED:", nbad, "assertion(s). Stages 1-3 must not run.\n")
-  quit(status = 1L)
-}
-cat("\nStage 0 clean. Cleared to proceed.\n")
-quit(status = 0L)
+# All gating logic lives in s0_gate() so there is exactly one definition of
+# what fails a build. It returns:
+#   0  clear (expected failures may be outstanding)
+#   1  unregistered FAIL/error, XPASS, stale or malformed register
+#   2  suite too small
+#
+# XPASS gates deliberately: a registered failure that starts passing means
+# the register is now lying about the state of the code, and a lying
+# register is worse than no register. Deleting the entry is the fix.
+quit(status = s0_gate(MIN_ASSERTIONS, MIN_MEASURES, applied))

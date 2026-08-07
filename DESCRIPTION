@@ -2,8 +2,8 @@ Package: corrInfer
 Type: Package
 Title: Statistical Inference for Correlation Coefficients Across
         Variable Types
-Version: 0.31.14
-Date: 2026-06-10
+Version: 0.31.37
+Date: 2026-08-07
 Authors@R: person(
     given   = "Chris",
     family  = "Patterson",

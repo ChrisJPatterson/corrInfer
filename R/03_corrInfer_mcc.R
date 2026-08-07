@@ -72,7 +72,7 @@ check_asymptotic_validity <- function(n_eff, mcc, n_class, conf_mat, method) {
                 ". Asymptotic CIs may be unreliable. Consider method = 'bootstrap'.",
                 call. = FALSE)
     if (!is.null(mcc) && !is.na(mcc) && abs(mcc) > 0.8 &&
-        n_eff < 500 && method %in% c("delta_quad","Tamura","Hawkins"))
+        n_eff < 500 && method %in% c("delta","delta_quad","Hawkins"))
         warning("|MCC| > 0.8 with n_eff = ", round(n_eff, 1),
                 ". Fisher z coverage may be reduced. Consider method = 'bootstrap'.",
                 call. = FALSE)
@@ -89,7 +89,7 @@ suggest_method <- function(n_eff, mcc = NULL, n_class = 2L) {
     n_class <- if (is.null(n_class) || is.na(n_class)) 2L else as.integer(n_class)
     if (n_eff < 50)    return("bootstrap")
     if (n_class > 10)  return("Hawkins")
-    return("delta_quad")
+    return("delta")
 }
 
 #' Piecewise linear normalisation preserving the null (phi = 0)
@@ -237,7 +237,7 @@ parse_mcc_input <- function(data        = NULL,
             nClass = nClass, N = N, W = N, N_eff = N, weighted = FALSE,
             has_obs = FALSE, has_probs = FALSE, prob_mat = NULL,
             w = rep(1, N),
-            available_methods = c("delta_quad","Tamura","Hawkins","bootstrap"),
+            available_methods = c("delta","delta_quad","Hawkins","bootstrap"),
             input_format = fmt
         ))
     }
@@ -307,7 +307,7 @@ parse_mcc_input <- function(data        = NULL,
         weighted = weighted, has_obs = TRUE,
         has_probs = has_probs, prob_mat = prob_mat,
         w = w,
-        available_methods = c("delta_quad","Tamura","Hawkins","bootstrap"),
+        available_methods = c("delta","delta_quad","Hawkins","bootstrap"),
         input_format = fmt
     )
 }
@@ -535,7 +535,10 @@ parse_mcc_input <- function(data        = NULL,
 .bootstrap_mcc <- function(data, truth, pred, prob_cols, estimand,
                             w, weighted, n_boot, transform_eff = "atanh") {
     N       <- nrow(data)
-    inner_m <- if (estimand == "miM") "delta_quad" else "delta_quad"
+    # "delta" not "delta_quad": numerically identical (asserted at Stage 0 to
+    # 1e-12) but O(K^2) rather than O(K^4), and this runs n_boot times per
+    # call -- the one place in the module where the cost actually compounds.
+    inner_m <- "delta"
     inner_t <- if (estimand == "miM") "none" else transform_eff
     boot_pred      <- if (!is.null(pred) && pred != ".__pred__") pred else NULL
     boot_prob_cols <- prob_cols
@@ -601,7 +604,7 @@ parse_mcc_input <- function(data        = NULL,
                                n           = NULL,
                                orientation = "truth_rows",
                                alpha       = 0.05,
-                               method      = "delta_quad",
+                               method      = "delta",
                                transform   = "auto",
                                estimand    = "miM_star",
                                ha          = "two-sided",
@@ -612,7 +615,7 @@ parse_mcc_input <- function(data        = NULL,
 
     .check_retired_method(method, "corr_mcc()")
     method <- match.arg(method,
-        c("delta_quad","Tamura","Hawkins","bootstrap"))
+        c("delta","delta_quad","Hawkins","bootstrap"))
     transform_eff <- .resolve_transform("mcc", transform)
 
 
@@ -624,8 +627,8 @@ parse_mcc_input <- function(data        = NULL,
     # -- Hawkins restricted to miM_star ----------------------------------------
     if (method == "Hawkins" && estimand != "miM_star") {
         warning("method = 'Hawkins' is implemented for estimand = 'miM_star' only. ",
-                "Falling back to method = 'delta_quad'.", call. = FALSE)
-        method <- "delta_quad"
+                "Falling back to method = 'delta'.", call. = FALSE)
+        method <- "delta"
     }
     .check_method_compat(method, inp$available_methods, inp$input_format)
 
@@ -693,9 +696,15 @@ parse_mcc_input <- function(data        = NULL,
 
     # -- Delta-method \u03a3(\u03c0) (shared by simple, Fisher, Hawkins delta fallback) --
     sigma <- scale <- NULL
-    if (method %in% c("delta_quad")) {
+    if (method %in% c("delta", "delta_quad")) {
         if (!weighted) {
-            sigma <- varMat(prVec);  scale <- 1/W
+            # "delta" never materialises sigma in the unweighted case --
+            # building it would defeat the point, since varMat() IS the
+            # O(K^4) step. "delta_quad" always builds it: that is what makes
+            # it an independent implementation and therefore usable as the
+            # Stage 0 cross-check.
+            sigma <- if (method == "delta_quad") varMat(prVec) else NULL
+            scale <- 1/W
         } else {
             sigma <- build_sigma_weighted(TRUTH, PRED, prVec, w_use, nClass)
             scale <- 1
@@ -719,14 +728,35 @@ parse_mcc_input <- function(data        = NULL,
             ci   <- .apply_transform_ci(MCC, se, z_se, transform_eff, alpha, ha)
             ci_lower <- ci$lower;  ci_upper <- ci$upper;  p_value <- ci$p_value
 
-        } else if (method == "Tamura") {
-            # O(n + K^2) K-class formula \u2014 Tamura et al. (2025) [stub]
-            stop(
-                "method = 'Tamura' is not yet implemented.\n",
-                "  Use method = 'delta_quad' for the standard delta-method SE.\n",
-                "  Full implementation planned for Session T.1.",
-                call. = FALSE
-            )
+        } else if (method == "delta") {
+            # Canonical delta method for MCC \u2014 Tamura et al. (2025), Sec 3.1.
+            # Named "delta" for consistency with every other measure in the
+            # package; MCC was previously the lone outlier calling its delta
+            # method "delta_quad", which is part of why it needs its own spec
+            # grid and special-casing in the simulation harness.
+            #
+            # Tamura et al. give the asymptotic variance as
+            #     grad^T phi(pi) grad / n,   phi(pi) = diag(pi) - pi pi^T
+            # and for that particular covariance the quadratic form collapses:
+            #     d^T (diag(pi) - pi pi^T) d = sum_i pi_i d_i^2 - (sum_i pi_i d_i)^2
+            # i.e. Var(D) for the discrete rv D taking value d_i w.p. pi_i.
+            # O(K^2) in two reductions, with no K^2 x K^2 matrix allocated.
+            #
+            # WEIGHTED INPUT still uses the explicit quadratic form. That is
+            # not a fallback to a different METHOD -- it is the same delta
+            # method applied to the covariance the data actually has. The
+            # sandwich estimator is not of the form diag(pi) - pi pi^T, so the
+            # O(K^2) identity simply does not hold for it and there is nothing
+            # to shortcut.
+            if (weighted) {
+                qform <- as.vector(t(dphi) %*% sigma %*% dphi)
+            } else {
+                qform <- sum(prVec * dphi^2) - sum(prVec * dphi)^2
+            }
+            se       <- sqrt(max(qform, 0) * scale)
+            z_se     <- .se_to_z_se(se, MCC, transform_eff)
+            ci       <- .apply_transform_ci(MCC, se, z_se, transform_eff, alpha, ha)
+            ci_lower <- ci$lower;  ci_upper <- ci$upper;  p_value <- ci$p_value
 
         } else if (method == "Hawkins") {
             # Expand conf_mat to subject-level vectors if needed
@@ -759,6 +789,14 @@ parse_mcc_input <- function(data        = NULL,
             ci_lower     <- bt$ci_lower
             ci_upper     <- bt$ci_upper
             n_boot_valid <- as.integer(bt$n_boot_valid)
+            # [0.31.19] OPEN-15. The delta and Hawkins branches both populate
+            # z_se via .se_to_z_se(); this branch did not, so a bootstrap fit
+            # carried .z_se = NA while still declaring .z_transform = "atanh".
+            # It worked only because .ci_with_transform()'s missing-.z_se
+            # fallback happens to cover "atanh" -- i.e. by luck of which
+            # transform this measure uses, not by design. Nothing failed, so
+            # nothing would have caught it if that fallback's scope changed.
+            z_se         <- .se_to_z_se(se, MCC, transform_eff)
         }
     }
 
@@ -849,7 +887,7 @@ corr_mcc <- function(data        = NULL,
                      n           = NULL,
                      orientation = c("truth_rows","truth_cols"),
                      alpha       = 0.05,
-                     method      = c("auto","delta_quad","Tamura","Hawkins","bootstrap"),
+                     method      = c("auto","delta","delta_quad","Hawkins","bootstrap"),
                      transform   = c("auto","atanh","logit","none"),
                      estimand    = c("miM_star","maM","miM"),
                      ha          = c("two-sided","greater","less"),

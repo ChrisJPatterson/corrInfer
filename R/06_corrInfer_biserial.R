@@ -205,13 +205,31 @@
 #' @export
 corr_point_biserial <- function(x, y=NULL, data=NULL, alpha=0.05,
                                  ha=c("two-sided","greater","less"), w=NULL,
+                                 method = c("auto","Fisher_z","bootstrap","jackknife"),
+                                 n_boot = 500L,
                          test_assumptions  = FALSE,
                          alpha_assumptions = 0.05) {
     ha  <- match.arg(ha)
     inp <- .parse_biserial(x=x, y=y, data=data, w=w)
     st  <- .rpb_stats(inp)
 
-    r_pb <- st$r_pb;  se_z <- st$z_se
+    method <- match.arg(method)
+    if (identical(method, "auto")) method <- "Fisher_z"
+    r_pb <- st$r_pb;  se_z <- st$z_se;  se_local <- st$se
+    boot_ci <- NULL;  n_boot_valid <- NA_integer_
+    if (method %in% c("bootstrap","jackknife")) {
+        rs <- .bootstrap_generic(n = length(inp$y),
+                  refit = function(idx)
+                      .rpb_stats(.parse_biserial(x = inp$x01[idx], y = inp$y[idx]))$r_pb,
+                  n_boot = n_boot, alpha = alpha, type = method)
+        n_boot_valid <- as.integer(rs$n_boot_valid)
+        if (isTRUE(is.finite(rs$SE)) && rs$SE > 0) {
+            se_local <- rs$SE
+            se_z <- if (abs(r_pb) < 1) rs$SE/(1 - r_pb^2) else NA_real_
+            if (all(is.finite(c(rs$ci_lower, rs$ci_upper))))
+                boot_ci <- c(rs$ci_lower, rs$ci_upper)
+        }
+    }
     ci_lower <- NA_real_;  ci_upper <- NA_real_;  p_value <- NA_real_
 
     if (!is.na(r_pb) && !is.na(se_z) && se_z > 0) {
@@ -224,16 +242,20 @@ corr_point_biserial <- function(x, y=NULL, data=NULL, alpha=0.05,
             "greater"   = pnorm(z_r/se_z, lower.tail=FALSE),
             "less"      = pnorm(z_r/se_z))
     }
+    if (!is.null(boot_ci)) { ci_lower <- boot_ci[1];  ci_upper <- boot_ci[2] }
+
 
     fit <- new_corr_fit(
         .estimate  = r_pb,
         .measure   = "point_biserial",
         .estimand  = "r_pb",
-        .method    = "Fisher_z",
+        .method    = if (method %in% c("bootstrap","jackknife")) method else "Fisher_z",
+        .n_boot    = if (identical(method,"bootstrap")) as.integer(n_boot) else NA_integer_,
+        .n_boot_valid = n_boot_valid,
         .n         = inp$n,
         .n_eff     = inp$n_eff,
         .alpha     = alpha,
-        .se        = st$se,
+        .se        = se_local,
         .z_se      = se_z,
         .z_transform  = "atanh",
         .p_value   = p_value,
@@ -372,13 +394,39 @@ corr_point_biserial <- function(x, y=NULL, data=NULL, alpha=0.05,
 #' @export
 corr_biserial <- function(x, y=NULL, data=NULL, alpha=0.05,
                            ha=c("two-sided","greater","less"), w=NULL,
+                           method = c("auto","delta","bootstrap","jackknife"),
+                           n_boot = 500L,
                          test_assumptions  = FALSE,
                          alpha_assumptions = 0.05) {
     ha  <- match.arg(ha)
     inp <- .parse_biserial(x=x, y=y, data=data, w=w)
     st  <- .rbis_stats(inp)
 
+    method <- match.arg(method)
+    if (identical(method, "auto")) method <- "delta"
     r_bis <- st$r_bis;  se <- st$se
+    # [0.31.26] .z_se was hardcoded NA_real_ in the assembly while
+    # .z_transform declared "atanh" -- the OPEN-15 defect class. It is why
+    # detect_alias_strata.R found biserial to be the ONE measure with BOTH
+    # axes inert: with no .z_se, ci(scale="atanh") had nothing to re-derive
+    # from, so the transform strata collapsed as well as the method strata.
+    # Six nominal strata, one computation.
+    z_se <- if (!is.na(se) && se > 0 && !is.na(r_bis) && abs(r_bis) < 1)
+                se / (1 - r_bis^2) else NA_real_
+    boot_ci <- NULL;  n_boot_valid <- NA_integer_
+    if (method %in% c("bootstrap","jackknife")) {
+        rs <- .bootstrap_generic(n = length(inp$y),
+                  refit = function(idx)
+                      .rbis_stats(.parse_biserial(x = inp$x01[idx], y = inp$y[idx]))$r_bis,
+                  n_boot = n_boot, alpha = alpha, type = method)
+        n_boot_valid <- as.integer(rs$n_boot_valid)
+        if (isTRUE(is.finite(rs$SE)) && rs$SE > 0) {
+            se   <- rs$SE
+            z_se <- if (abs(r_bis) < 1) rs$SE/(1 - r_bis^2) else NA_real_
+            if (all(is.finite(c(rs$ci_lower, rs$ci_upper))))
+                boot_ci <- c(rs$ci_lower, rs$ci_upper)
+        }
+    }
     if (!is.na(r_bis) && abs(r_bis) > 1)
         warning("biserial r = ", round(r_bis, 4),
                 " exceeds \u00b11 (possible in small samples or extreme p). ",
@@ -389,24 +437,43 @@ corr_biserial <- function(x, y=NULL, data=NULL, alpha=0.05,
     if (!is.na(r_bis) && !is.na(se) && se > 0) {
         za2      <- qnorm(1 - alpha/2)
         # Normal CI on r_bis scale (NOT Fisher z; r_bis not bounded by \u00b11)
-        ci_lower <- r_bis - za2 * se
-        ci_upper <- r_bis + za2 * se
+        # [0.31.30] was a Wald interval (r_bis +/- za2*se) while
+        # .z_transform declared "atanh" -- verify_vocabulary.R found
+        # delta/none == delta/atanh because both scales returned the same
+        # stored interval. Now built on the declared scale.
+        #
+        # GUARD: the biserial correlation is NOT bounded by 1 in finite
+        # samples (it can exceed |1| when the assumed latent normality is
+        # violated), and atanh is undefined there. Falls back to Wald in that
+        # case rather than emitting NaN.
+        if (!is.na(z_se) && z_se > 0 && abs(r_bis) < 1) {
+            zb       <- atanh(r_bis)
+            ci_lower <- tanh(zb - za2 * z_se)
+            ci_upper <- tanh(zb + za2 * z_se)
+        } else {
+            ci_lower <- r_bis - za2 * se
+            ci_upper <- r_bis + za2 * se
+        }
         p_value  <- switch(ha,
             "two-sided" = 2*pnorm(-abs(r_bis)/se),
             "greater"   = pnorm(r_bis/se, lower.tail=FALSE),
             "less"      = pnorm(r_bis/se))
     }
+    if (!is.null(boot_ci)) { ci_lower <- boot_ci[1];  ci_upper <- boot_ci[2] }
+
 
     fit <- new_corr_fit(
         .estimate  = r_bis,
         .measure   = "biserial",
         .estimand  = "r_bis",
-        .method    = "delta",
+        .method    = if (method %in% c("bootstrap","jackknife")) method else "delta",
+        .n_boot    = if (identical(method,"bootstrap")) as.integer(n_boot) else NA_integer_,
+        .n_boot_valid = n_boot_valid,
         .n         = inp$n,
         .n_eff     = inp$n_eff,
         .alpha     = alpha,
         .se        = se,
-        .z_se      = NA_real_,
+        .z_se      = z_se,   # was hardcoded NA_real_
         .z_transform  = "atanh",   # not applicable (r_bis unbounded)
         .p_value   = p_value,
         .ci_lower  = ci_lower,
@@ -522,6 +589,8 @@ corr_biserial <- function(x, y=NULL, data=NULL, alpha=0.05,
 #' @export
 corr_rank_biserial <- function(x, y=NULL, data=NULL, alpha=0.05,
                                 ha=c("two-sided","greater","less"), w=NULL,
+                                method = c("auto","DeLong","bootstrap","jackknife"),
+                                n_boot = 500L,
                          test_assumptions  = FALSE,
                          alpha_assumptions = 0.05) {
     ha  <- match.arg(ha)
@@ -531,7 +600,24 @@ corr_rank_biserial <- function(x, y=NULL, data=NULL, alpha=0.05,
     inp  <- .parse_biserial(x=x, y=y, data=data, w=NULL)
     dl   <- .delong_V(inp$y1, inp$y0, inp$g1, inp$n)
 
+    method <- match.arg(method)
+    if (identical(method, "auto")) method <- "DeLong"
     r_rb <- dl$r_rb;  se_rb <- dl$se_rb
+    boot_ci <- NULL;  n_boot_valid <- NA_integer_
+    if (method %in% c("bootstrap","jackknife")) {
+        rs <- .bootstrap_generic(n = length(inp$y),
+                  refit = function(idx) {
+                      sub <- .parse_biserial(x = inp$x01[idx], y = inp$y[idx])
+                      .delong_V(sub$y1, sub$y0, sub$g1, length(sub$y))$r_rb
+                  },
+                  n_boot = n_boot, alpha = alpha, type = method)
+        n_boot_valid <- as.integer(rs$n_boot_valid)
+        if (isTRUE(is.finite(rs$SE)) && rs$SE > 0) {
+            se_rb <- rs$SE
+            if (all(is.finite(c(rs$ci_lower, rs$ci_upper))))
+                boot_ci <- c(rs$ci_lower, rs$ci_upper)
+        }
+    }
     z_se <- if (!is.na(se_rb) && se_rb > 0 && abs(r_rb) < 1)
                 se_rb / (1 - r_rb^2) else NA_real_
 
@@ -554,12 +640,16 @@ corr_rank_biserial <- function(x, y=NULL, data=NULL, alpha=0.05,
             "greater"   = pnorm(r_rb/se_rb, lower.tail=FALSE),
             "less"      = pnorm(r_rb/se_rb))
     }
+    if (!is.null(boot_ci)) { ci_lower <- boot_ci[1];  ci_upper <- boot_ci[2] }
+
 
     fit <- new_corr_fit(
         .estimate  = r_rb,
         .measure   = "rank_biserial",
         .estimand  = "r_rb",
-        .method    = "DeLong",
+        .method    = if (method %in% c("bootstrap","jackknife")) method else "DeLong",
+        .n_boot    = if (identical(method,"bootstrap")) as.integer(n_boot) else NA_integer_,
+        .n_boot_valid = n_boot_valid,
         .n         = inp$n,
         .n_eff     = inp$n_eff,
         .alpha     = alpha,
@@ -697,102 +787,14 @@ corr_rank_biserial <- function(x, y=NULL, data=NULL, alpha=0.05,
 
 ## == #8  .paired_hawkins() update ==============================================
 
-.paired_hawkins <- function(fit1, fit2, alpha, ha) {
+# [0.31.37] The .paired_hawkins() override that stood here was one of eleven
+# cumulative copies, and every one was clobbered by 08_corrInfer_compare.R,
+# which loads last under alphabetical sourcing. Replaced by additive
+# registration: order-independent, and resolved by name at call time.
+.register_paired_hawkins("biserial", ".paired_biserial")
+.register_paired_hawkins("rank_biserial", ".paired_rank_biserial")
+.register_paired_hawkins("point_biserial", ".paired_Zou")
 
-    # -- Session 2.6: Somers' D / GK \u03b3 ----------------------------------------
-    if (isTRUE(fit1$.measure %in% c("somers_d","gk_gamma")))
-        return(.paired_hawkins_2comp(fit1, fit2, alpha, ha))
-
-    # -- Session 2.7: Spearman \u03c1 -----------------------------------------------
-    if (isTRUE(fit1$.measure == "spearman"))
-        return(.paired_spearman(fit1, fit2, alpha, ha))
-
-    # -- Session 2.8: \u03c4_c -----------------------------------------------------
-    if (isTRUE(fit1$.measure == "tau_c"))
-        return(.paired_tau_c(fit1, fit2, alpha, ha))
-
-    # -- Session 2.8: weighted \u03c4_b ---------------------------------------------
-    if (isTRUE(fit1$.estimand == "tau_b_w"))
-        return(.paired_tau_b_w(fit1, fit2, alpha, ha))
-
-    # -- Session 2.10: polychoric ----------------------------------------------
-    if (isTRUE(fit1$.measure == "polychoric")) {
-        d1 <- fit1$.dphi;  d2 <- fit2$.dphi
-        if (is.null(d1) || is.null(d2))
-            return(.paired_Zou(fit1, fit2, alpha, ha))
-        if (length(d1) != length(d2))
-            return(.paired_Zou(fit1, fit2, alpha, ha))
-        return(.paired_delta(fit1, fit2, alpha, ha))
-    }
-
-    # -- Session 2.11: polyserial ----------------------------------------------
-    if (isTRUE(fit1$.measure == "polyserial")) {
-        if (is.null(fit1$.h1_A) || is.null(fit2$.h1_A))
-            return(.paired_Zou(fit1, fit2, alpha, ha))
-        return(.paired_polyserial(fit1, fit2, alpha, ha))
-    }
-
-    # -- Session 2.12: biserial r ----------------------------------------------
-    if (isTRUE(fit1$.measure == "biserial"))
-        return(.paired_biserial(fit1, fit2, alpha, ha))
-
-    # -- Session 2.12: rank-biserial r -----------------------------------------
-    if (isTRUE(fit1$.measure == "rank_biserial"))
-        return(.paired_rank_biserial(fit1, fit2, alpha, ha))
-
-    # -- point-biserial: route through Zou (has z_se + CI stored) -------------
-    if (isTRUE(fit1$.measure == "point_biserial"))
-        return(.paired_Zou(fit1, fit2, alpha, ha))
-
-    # -- Session 1.5: 5-component MCC / \u03c4_b (unchanged) -----------------------
-    N <- fit1$.n
-    if (N != fit2$.n)
-        stop("Hawkins paired: fit1$.n != fit2$.n \u2014 not the same subjects.",
-             call.=FALSE)
-
-    phi1 <- fit1$.estimate;  phi2 <- fit2$.estimate
-    G1   <- fit1$.G;   H1 <- fit1$.H
-    G2   <- fit2$.G;   H2 <- fit2$.H
-    GH1  <- sqrt(G1 * H1);   GH2 <- sqrt(G2 * H2)
-
-    proj5 <- cbind(
-        h1_A1 = fit1$.h1_A,
-        h1_A2 = fit2$.h1_A,
-        h1_B1 = fit1$.h1_B,
-        h1_B2 = fit2$.h1_B,
-        h1_C  = fit1$.h1_C
-    )
-
-    is_tau_b <- identical(fit1$.measure, "tau_b")
-    scale_N  <- if (is_tau_b) 2 else 1
-    deMCC    <- phi1 - phi2
-    g5 <- c(
-         scale_N / (2 * GH1),
-        -scale_N / (2 * GH2),
-        -phi1 / (4 * H1),
-         phi2 / (4 * H2),
-        -deMCC / (4 * G1)
-    )
-    g5_z <- g5 / (1 - deMCC^2)
-
-    S5  <- cov(proj5)
-    SE  <- sqrt(4/N * as.vector(t(g5)   %*% S5 %*% g5))
-    zSE <- sqrt(4/N * as.vector(t(g5_z) %*% S5 %*% g5_z))
-
-    za2 <- qnorm(1 - alpha/2)
-    p   <- switch(ha,
-        "two-sided" = 2*pnorm(-abs(deMCC)/SE),
-        "greater"   = pnorm(deMCC/SE, lower.tail=FALSE),
-        "less"      = pnorm(deMCC/SE))
-    z_deMCC <- atanh(deMCC)
-    lo <- tanh(z_deMCC - za2*zSE)
-    hi <- tanh(z_deMCC + za2*zSE)
-
-    list(estimate=deMCC, se=SE, z_se=zSE,
-         p_value=p, ci_lower=lo, ci_upper=hi,
-         corr12=NA_real_, method="Hawkins",
-         S5=S5, g5=g5, proj5=proj5)
-}
 
 
 ## == #9  print / tidy extensions ==============================================

@@ -577,65 +577,12 @@ corr_icc <- function(Y, model=c("2way","1way"),
 
 ## == #9  .paired_hawkins() \u2014 adds ICC dispatch =================================
 
-.paired_hawkins <- function(fit1, fit2, alpha, ha) {
-    if (isTRUE(fit1$.measure %in% c("somers_d","gk_gamma")))
-        return(.paired_hawkins_2comp(fit1, fit2, alpha, ha))
-    if (isTRUE(fit1$.measure == "spearman"))
-        return(.paired_spearman(fit1, fit2, alpha, ha))
-    if (isTRUE(fit1$.measure == "tau_c"))
-        return(.paired_tau_c(fit1, fit2, alpha, ha))
-    if (isTRUE(fit1$.estimand == "tau_b_w"))
-        return(.paired_tau_b_w(fit1, fit2, alpha, ha))
-    if (isTRUE(fit1$.measure == "polychoric")) {
-        d1 <- fit1$.dphi;  d2 <- fit2$.dphi
-        if (is.null(d1)||is.null(d2)||length(d1)!=length(d2))
-            return(.paired_Zou(fit1, fit2, alpha, ha))
-        return(.paired_delta(fit1, fit2, alpha, ha))
-    }
-    if (isTRUE(fit1$.measure == "polyserial")) {
-        if (is.null(fit1$.h1_A)||is.null(fit2$.h1_A))
-            return(.paired_Zou(fit1, fit2, alpha, ha))
-        return(.paired_polyserial(fit1, fit2, alpha, ha))
-    }
-    if (isTRUE(fit1$.measure == "biserial"))
-        return(.paired_biserial(fit1, fit2, alpha, ha))
-    if (isTRUE(fit1$.measure == "rank_biserial"))
-        return(.paired_rank_biserial(fit1, fit2, alpha, ha))
-    if (isTRUE(fit1$.measure == "point_biserial"))
-        return(.paired_Zou(fit1, fit2, alpha, ha))
-    if (isTRUE(fit1$.measure == "eta_sq"))
-        return(.paired_eta2(fit1, fit2, alpha, ha))
-    if (isTRUE(fit1$.measure == "pearson")) {
-        if (is.null(fit1$.h1_A)||is.null(fit2$.h1_A))
-            return(.paired_Zou(fit1, fit2, alpha, ha))
-        return(.paired_pearson(fit1, fit2, alpha, ha))
-    }
-    if (isTRUE(fit1$.measure %in% c("partial_r","semi_partial_r")))
-        return(.paired_partial(fit1, fit2, alpha, ha))
-    # -- Session 2.16: ICC ------------------------------------------------------
-    if (isTRUE(fit1$.measure == "icc"))
-        return(.paired_icc(fit1, fit2, alpha, ha))
-    # -- Session 1.5: 5-component MCC / \u03c4_b ------------------------------------
-    N <- fit1$.n
-    if (N != fit2$.n) stop("Hawkins paired: fit1$.n != fit2$.n.", call.=FALSE)
-    phi1<-fit1$.estimate; phi2<-fit2$.estimate
-    G1<-fit1$.G; H1<-fit1$.H; G2<-fit2$.G; H2<-fit2$.H
-    GH1<-sqrt(G1*H1); GH2<-sqrt(G2*H2)
-    proj5<-cbind(h1_A1=fit1$.h1_A,h1_A2=fit2$.h1_A,h1_B1=fit1$.h1_B,h1_B2=fit2$.h1_B,h1_C=fit1$.h1_C)
-    is_tb<-identical(fit1$.measure,"tau_b"); sN<-if(is_tb) 2 else 1
-    deMCC<-phi1-phi2
-    g5<-c(sN/(2*GH1),-sN/(2*GH2),-phi1/(4*H1),phi2/(4*H2),-deMCC/(4*G1))
-    g5z<-g5/(1-deMCC^2); S5<-cov(proj5)
-    SE <-sqrt(4/N*as.vector(t(g5) %*%S5%*%g5))
-    zSE<-sqrt(4/N*as.vector(t(g5z)%*%S5%*%g5z))
-    za2<-qnorm(1-alpha/2)
-    p<-switch(ha,"two-sided"=2*pnorm(-abs(deMCC)/SE),
-              "greater"=pnorm(deMCC/SE,lower.tail=FALSE),"less"=pnorm(deMCC/SE))
-    zd<-atanh(deMCC)
-    list(estimate=deMCC,se=SE,z_se=zSE,p_value=p,
-         ci_lower=tanh(zd-za2*zSE),ci_upper=tanh(zd+za2*zSE),
-         corr12=NA_real_,method="Hawkins",S5=S5,g5=g5,proj5=proj5)
-}
+# [0.31.37] The .paired_hawkins() override that stood here was one of eleven
+# cumulative copies, and every one was clobbered by 08_corrInfer_compare.R,
+# which loads last under alphabetical sourcing. Replaced by additive
+# registration: order-independent, and resolved by name at call time.
+.register_paired_hawkins("icc", ".paired_icc")
+
 
 
 ## == #10  print / tidy extensions =============================================

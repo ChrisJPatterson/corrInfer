@@ -7,11 +7,16 @@
 #
 # Usage:
 #   cd /ifs/loni/faculty/thompson/four_d/cpatterson/corrInfer
-#   bash build_corrInfer.sh [version]
+#   bash build_corrInfer.sh [version] [date]
 #
 # If [version] is omitted, defaults to 0.31.14 (the version this script was
 # generated alongside). Pass an explicit version to override, e.g.:
-#   bash build_corrInfer.sh 0.31.14
+#   bash build_corrInfer.sh 0.31.15
+#
+# [date] sets DESCRIPTION's Date: field (YYYY-MM-DD). Defaults to today in the
+# machine's LOCAL timezone -- deliberately not UTC, which is +7/+8h ahead of
+# Pacific and would stamp tomorrow's date on any build run after 5pm.
+# Pass it explicitly only to reproduce a historical build.
 
 set -euo pipefail
 
@@ -26,6 +31,7 @@ done
 set -- "${ARGS[@]:-}"
 
 VERSION="${1:-0.31.14}"
+BUILD_DATE="${2:-$(date +%F)}"
 PKG_ROOT="$(pwd)"
 PKG_PARENT="$(dirname "$PKG_ROOT")"
 RLIBS="/ifs/loni/faculty/thompson/four_d/cpatterson/Rlibs"
@@ -35,6 +41,7 @@ echo " corrInfer build/install"
 echo "──────────────────────────────────────────────────────"
 echo " Package root : $PKG_ROOT"
 echo " Version      : $VERSION"
+echo " Date         : $BUILD_DATE"
 echo " Install to   : $RLIBS"
 echo "──────────────────────────────────────────────────────"
 
@@ -51,7 +58,11 @@ fi
 #    version's code. Stage 0 reports stamp corrInfer_version onto every row,
 #    so that would corrupt provenance on every downstream artifact.
 #    Uses `sort -V` (version sort), not lexical: 0.31.9 < 0.31.10.
-CURRENT_VERSION="$(grep -m1 '^Version:' "$PKG_ROOT/DESCRIPTION" | awk '{print $2}')"
+#    NB: awk, not `grep | awk`. grep exits 1 when it matches nothing, and
+#    under `set -euo pipefail` a failing command substitution aborts the
+#    script instantly -- which made the "no Version: field" warning below
+#    unreachable. awk exits 0 on no match, so the branch can actually run.
+CURRENT_VERSION="$(awk '/^Version:/{print $2; exit}' "$PKG_ROOT/DESCRIPTION")"
 if [ -z "$CURRENT_VERSION" ]; then
   echo "WARNING: DESCRIPTION has no Version: field -- cannot check for downgrade."
 elif [ "$CURRENT_VERSION" != "$VERSION" ]; then
@@ -74,9 +85,50 @@ elif [ "$CURRENT_VERSION" != "$VERSION" ]; then
   fi
 fi
 
+#    Update Version AND Date together.
+#
+#    Why Date needs to be here: R CMD build regenerates Packaged:, Author: and
+#    NeedsCompilation: when it makes the tarball, but it does NOT touch Date:.
+#    So a stale Date: passes straight through into the installed package.
+#    Verified 2026-07-31: Rlibs/corrInfer/DESCRIPTION carried
+#    "Date: 2026-06-10" alongside "Packaged: 2026-07-31 ... ; cpatterson"
+#    -- i.e. a six-week-old date stamped on a same-day build. Having some
+#    provenance fields self-update and others silently not is worse than
+#    having none of them do, because the wrong one still looks authoritative.
+#
+#    Explicit .prev copy (not the sed .bak) is the restore point: the second
+#    sed -i.bak would otherwise overwrite .bak with the half-edited file.
+cp "$PKG_ROOT/DESCRIPTION" "$PKG_ROOT/.DESCRIPTION.prev"
+
 sed -i.bak "s/^Version:.*/Version: $VERSION/" "$PKG_ROOT/DESCRIPTION"
+if grep -q '^Date:' "$PKG_ROOT/DESCRIPTION"; then
+  sed -i.bak "s/^Date:.*/Date: $BUILD_DATE/" "$PKG_ROOT/DESCRIPTION"
+else
+  sed -i.bak "/^Version:/a Date: $BUILD_DATE" "$PKG_ROOT/DESCRIPTION"
+fi
+
+#    VERIFY before discarding the restore point. sed exits 0 when its pattern
+#    matches nothing, so "the command succeeded" does not mean "the field
+#    changed" -- the same failure mode as a file copied but never rebuilt.
+NEW_VERSION="$(awk '/^Version:/{print $2; exit}' "$PKG_ROOT/DESCRIPTION")"
+NEW_DATE="$(awk '/^Date:/{print $2; exit}'    "$PKG_ROOT/DESCRIPTION")"
+if [ "$NEW_VERSION" != "$VERSION" ] || [ "$NEW_DATE" != "$BUILD_DATE" ]; then
+  echo ""
+  echo "ERROR: DESCRIPTION edit did not apply as expected -- restoring original."
+  echo "  Version : wanted '$VERSION',    got '${NEW_VERSION:-<absent>}'"
+  echo "  Date    : wanted '$BUILD_DATE', got '${NEW_DATE:-<absent>}'"
+  mv "$PKG_ROOT/.DESCRIPTION.prev" "$PKG_ROOT/DESCRIPTION"
+  rm -f "$PKG_ROOT/DESCRIPTION.bak"
+  exit 1
+fi
+
+#    Clean up. sed -i.bak used to leave DESCRIPTION.bak in the package root on
+#    every build; it showed up untracked in git status and was one `git add .`
+#    away from being committed as a second, stale DESCRIPTION.
+rm -f "$PKG_ROOT/.DESCRIPTION.prev" "$PKG_ROOT/DESCRIPTION.bak"
+
 echo "Updated DESCRIPTION:"
-grep "^Version:" "$PKG_ROOT/DESCRIPTION"
+grep -E '^(Version|Date):' "$PKG_ROOT/DESCRIPTION"
 
 # 2. Build the source tarball from the parent directory
 cd "$PKG_PARENT"

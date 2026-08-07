@@ -148,43 +148,60 @@ corr <- function(data = NULL, ..., measure = "mcc",
 
         # -- Polychoric / polyserial -----------------------------------------
         # polychoric accepts method= (two-step vs ML); polyserial does NOT
+        # [0.31.25] method= now forwarded. polychoric's dispatch is a
+        # four-branch block and none of the branches passed it, so corr() was
+        # silently discarding a REAL and WORKING method axis: called directly,
+        # two-step gives SE 0.0503812746 and ML gives 0.0501372517; through
+        # corr() both returned the two-step value. Note its vocabulary is
+        # two-step/ML -- the manifest hands it delta/Hawkins/bootstrap, which
+        # is a separate defect on the manifest side.
         polychoric    = {
             if (is.data.frame(data))
-                corr_polychoric(data = data, ...)
+                corr_polychoric(data = data, method = method, ...)
             else if (is.list(data) && length(data) >= 2L)
-                corr_polychoric(x = data[[1L]], y = data[[2L]], ...)
+                corr_polychoric(x = data[[1L]], y = data[[2L]], method = method, ...)
             else if (!is.null(data))
-                corr_polychoric(tab = data, ...)
+                corr_polychoric(tab = data, method = method, ...)
             else
-                corr_polychoric(...)
+                corr_polychoric(method = method, ...)
         },
-        polyserial    = corr_polyserial(data[[1L]], data[[2L]], ...),
+        polyserial    = corr_polyserial(data[[1L]], data[[2L]], method = method, ...),
 
         # -- Biserial family (NO method= parameter) --------------------------
-        point_biserial = corr_point_biserial(data[[1L]], data[[2L]], ...),
-        biserial       = corr_biserial(data[[1L]], data[[2L]], ...),
-        rank_biserial  = corr_rank_biserial(data[[1L]], data[[2L]], ...),
+        point_biserial = corr_point_biserial(data[[1L]], data[[2L]], method = method, ...),
+        biserial       = corr_biserial(data[[1L]], data[[2L]], method = method, ...),
+        rank_biserial  = corr_rank_biserial(data[[1L]], data[[2L]], method = method, ...),
 
         # -- Continuous measures (NO method= parameter) ----------------------
-        eta            = corr_eta(data[[1L]], data[[2L]], estimand = "eta", ...),
-        eta_sq         = corr_eta(data[[1L]], data[[2L]], ...),
-        pearson        = corr_pearson(data[[1L]], data[[2L]], ...),
-        partial_r      = corr_partial(data[[1L]], data[[2L]], data[[3L]], ...),
-        semi_partial_r = corr_semi_partial(data[[1L]], data[[2L]], data[[3L]], ...),
+        eta            = corr_eta(data[[1L]], data[[2L]], estimand = "eta", method = method, ...),
+        eta_sq         = corr_eta(data[[1L]], data[[2L]], method = method, ...),
+        pearson        = corr_pearson(data[[1L]], data[[2L]], method = method, ...),
+        partial_r      = corr_partial(data[[1L]], data[[2L]], data[[3L]], method = method, ...),
+        semi_partial_r = corr_semi_partial(data[[1L]], data[[2L]], data[[3L]], method = method, ...),
 
         # -- Agreement / reliability (NO method= parameter) ------------------
         icc            = corr_icc(data, ...),
-        ccc            = corr_ccc(data[[1L]], data[[2L]], ...),
+        ccc            = corr_ccc(data[[1L]], data[[2L]], method = method, ...),
 
         # -- Dependence measures (NO method= parameter) ----------------------
-        blomqvist      = corr_blomqvist(data[[1L]], data[[2L]], ...),
+        blomqvist      = corr_blomqvist(data[[1L]], data[[2L]], method = method, ...),
         hoeffding_d    = corr_hoeffding(data[[1L]], data[[2L]], method = method, ...),
         dcor           = corr_dcor(data[[1L]], data[[2L]], method = method, ...),
 
-        # -- Survival concordance (NO method= parameter) ---------------------
-        auc_delong     = corr_auc(data[[1L]], data[[2L]], data[[3L]], ...),
-        harrell_c      = corr_harrell(data[[1L]], data[[2L]], data[[3L]], ...),
-        uno_c          = corr_uno(data[[1L]], data[[2L]], data[[3L]], ...)
+        # -- Survival concordance --------------------------------------------
+        # [0.31.24] method= now forwarded. These three gained delta/bootstrap
+        # at 0.31.24; before that they had no method parameter and the comment
+        # here said so. Note `method` is a NAMED FORMAL of corr(), so it never
+        # enters `...` -- a measure that does not forward it explicitly
+        # silently ignores whatever the caller asked for. That is exactly how
+        # the manifest came to enumerate delta/Hawkins/bootstrap strata for
+        # these measures that were all the same computation (OPEN-11).
+        auc_delong     = corr_auc(data[[1L]], data[[2L]], data[[3L]],
+                                  method = method, ...),
+        harrell_c      = corr_harrell(data[[1L]], data[[2L]], data[[3L]],
+                                      method = method, ...),
+        uno_c          = corr_uno(data[[1L]], data[[2L]], data[[3L]],
+                                  method = method, ...)
     )
 }
 

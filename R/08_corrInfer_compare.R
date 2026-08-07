@@ -349,12 +349,19 @@
 
 #' @noRd
 .paired_hawkins <- function(fit1, fit2, alpha, ha) {
-    # Dispatch: 2-component measures (Somers' D, GK \u03b3)
-    if (isTRUE(fit1$.measure %in% c("somers_d", "gk_gamma")))
-        return(.paired_hawkins_2comp(fit1, fit2, alpha, ha))
-    # Dispatch: Spearman \u03c1 (influence-function covariance)
-    if (isTRUE(fit1$.measure == "spearman"))
-        return(.paired_spearman(fit1, fit2, alpha, ha))
+    # [0.31.37] REGISTRY dispatch. This function used to be REDEFINED by each
+    # measure file, each copy carrying the accumulated branches plus its own,
+    # on the assumption that the last definition would win. There is no
+    # Collate: field, so R sources alphabetically and THIS file loads after
+    # every measure file -- clobbering all of them. Measured: the active
+    # version carried 4 branches while 20+ handlers sat unreachable in the
+    # sources, and paired Hawkins raised "non-conformable arguments" for
+    # pearson, ccc, rank_biserial and blomqvist.
+    #
+    # Registration is additive and resolved by name at call time, so load
+    # order cannot drop a handler.
+    h <- .paired_hawkins_handler(fit1$.measure)
+    if (!is.null(h)) return(h(fit1, fit2, alpha, ha))
 
     N    <- fit1$.n
     if (N != fit2$.n)

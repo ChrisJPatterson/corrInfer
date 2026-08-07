@@ -246,6 +246,13 @@ corr_spearman <- function(x,
                          alpha_assumptions = 0.05) {
     .check_retired_method(method, "corr_spearman()")
     method <- match.arg(method)
+    # [0.31.30] OPEN-12: "auto" was declared in match.arg() and never
+    # resolved, so .method came back as the literal string "auto" and
+    # .se as NA -- the documented default was non-functional. Phase P
+    # could not have found this: .fit_method_guard() forced these
+    # measures to delta, so the harness never called them by default.
+    # Bonett-Wright is the recommended default: it corrects for rank dependence (Bonett & Wright 2000), which the plain delta SE does not.
+    if (identical(method, "auto")) method <- "BW"
     ha     <- match.arg(ha)
     transform <- match.arg(transform)
 

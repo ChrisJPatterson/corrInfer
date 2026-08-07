@@ -241,6 +241,17 @@ corr_dcor <- function(x, y=NULL, data=NULL, alpha=0.05,
 
     # Auto-select method
     if (is.null(method)) method <- if (n <= 150L) "jackknife" else "bootstrap"
+    # NO "bca": the naive nonparametric bootstrap is INCONSISTENT for
+    # distance covariance. Resampling with replacement creates duplicate
+    # points, duplicates have zero distance, and the spurious structure biases
+    # dCor sharply upward. Measured at n = 120 under independence: the
+    # bootstrap distribution had mean +0.094 (range -0.100 to +0.311) against
+    # an original estimate of -0.105 -- it does not even contain the statistic
+    # it is meant to be centred near, so BCa's z0 = qnorm(0) = -Inf.
+    #
+    # BCa itself is sound and remains available in .bootstrap_generic() for
+    # every other measure (validated on pearson). It is the RESAMPLING SCHEME
+    # that is wrong here, not the interval construction.
     method <- match.arg(method, c("jackknife","bootstrap"))
 
     if (method == "jackknife" && n > 150L)
@@ -306,6 +317,36 @@ corr_dcor <- function(x, y=NULL, data=NULL, alpha=0.05,
         # For bootstrap, h1_A is not available
     }
 
+    # [0.31.29] BCa. At INDEPENDENCE -- where every dcor manifest cell sits --
+    # the sampling distribution of the bias-corrected estimator is right-skewed
+    # (skew +0.73 at n=120, median -0.054 against mean -0.009) AND the
+    # jackknife SE covaries with the estimate: in the most-negative tercile
+    # |est|/se = 2.06 against 0.27 in the middle. So the Wald interval is
+    # narrowest exactly where it must reach back to zero, and coverage of 0
+    # measured 0.790 (n=50) / 0.768 (n=120) against a nominal 0.95, with ~20%
+    # of intervals lying entirely BELOW zero.
+    #
+    # BCa works from the bootstrap distribution's quantiles and never uses the
+    # SE, so it sidesteps that pathology rather than requiring it fixed. z0
+    # corrects the median/mean offset; a corrects the skew.
+    bca_ci <- NULL
+    if (method == "bca" && !is.na(dCor2)) {
+        refit <- function(idx) {
+            UAi <- .ucenter(a[idx, idx, drop=FALSE])
+            UBi <- .ucenter(b[idx, idx, drop=FALSE])
+            dc  <- .dcor2_kernel(UAi, UBi, length(idx))
+            if (estimand == "dcor") dc$dCor %||% NA_real_ else dc$dCor2 %||% NA_real_
+        }
+        rs <- .bootstrap_generic(n, refit, n_boot = n_boot, alpha = alpha,
+                                 type = "bca", theta_hat = est)
+        if (isTRUE(is.finite(rs$SE)) && rs$SE > 0) {
+            se   <- rs$SE
+            z_se <- if (abs(est) < 1) se/(1 - est^2) else NA_real_
+        }
+        if (all(is.finite(c(rs$ci_lower, rs$ci_upper))))
+            bca_ci <- c(rs$ci_lower, rs$ci_upper)
+    }
+
     # Permutation p-value (always computed; uses min(n_boot, 200) resamples)
     n_perm <- min(as.integer(n_boot), 200L)
     perm_vals <- numeric(n_perm)
@@ -332,6 +373,8 @@ corr_dcor <- function(x, y=NULL, data=NULL, alpha=0.05,
         ci_upper <- est + za2*se
     }
 
+    if (!is.null(bca_ci)) { ci_lower <- bca_ci[1];  ci_upper <- bca_ci[2] }
+
     fit <- new_corr_fit(
         .estimate  = est,
         .measure   = "dcor",
@@ -342,7 +385,25 @@ corr_dcor <- function(x, y=NULL, data=NULL, alpha=0.05,
         .alpha     = alpha,
         .se        = se,
         .z_se      = z_se,
-        .z_transform  = "logit",
+        # [0.31.28] was "logit", which was wrong twice over.
+        #
+        # (1) The ARITHMETIC is atanh: .z_se is computed as se/(1 - dcor^2),
+        #     and atanh/logit-implied = e/(1+e), which is why Stage 0's delta
+        #     identity reported a ratio that VARIED with the estimate
+        #     (0.3423 at e = 0.5204, 0.3805 at e = 0.614) rather than a clean
+        #     constant. A varying ratio is the signature of a wrong transform
+        #     FAMILY, not a wrong factor -- the same class as the survival
+        #     measures at 0.31.23, and the reason this sat unexplained under
+        #     OPEN-2 as "not a clean factor".
+        #
+        # (2) The bias-corrected U-statistic dcor is SIGNED and can be
+        #     negative under independence (~62% of null samples at n = 50).
+        #     logit is undefined there regardless of the arithmetic.
+        #
+        # No numerical consequence: the stored interval was already the atanh
+        # one, and the harness returns stored endpoints when scale matches
+        # .z_transform. Verified identical to 8 d.p. before and after.
+        .z_transform  = "atanh",
         .p_value   = p_perm,
         .ci_lower  = ci_lower,
         .ci_upper  = ci_upper,
@@ -434,67 +495,12 @@ corr_dcor <- function(x, y=NULL, data=NULL, alpha=0.05,
 
 ## == #6  .paired_hawkins() \u2014 adds dCor dispatch ================================
 
-.paired_hawkins <- function(fit1, fit2, alpha, ha) {
-    if (isTRUE(fit1$.measure %in% c("somers_d","gk_gamma")))
-        return(.paired_hawkins_2comp(fit1, fit2, alpha, ha))
-    if (isTRUE(fit1$.measure == "spearman"))
-        return(.paired_spearman(fit1, fit2, alpha, ha))
-    if (isTRUE(fit1$.measure == "tau_c"))
-        return(.paired_tau_c(fit1, fit2, alpha, ha))
-    if (isTRUE(fit1$.estimand == "tau_b_w"))
-        return(.paired_tau_b_w(fit1, fit2, alpha, ha))
-    if (isTRUE(fit1$.measure == "polychoric")) {
-        d1 <- fit1$.dphi;  d2 <- fit2$.dphi
-        if (is.null(d1)||is.null(d2)||length(d1)!=length(d2))
-            return(.paired_Zou(fit1,fit2,alpha,ha))
-        return(.paired_delta(fit1,fit2,alpha,ha))
-    }
-    if (isTRUE(fit1$.measure == "polyserial")) {
-        if (is.null(fit1$.h1_A)||is.null(fit2$.h1_A))
-            return(.paired_Zou(fit1,fit2,alpha,ha))
-        return(.paired_polyserial(fit1,fit2,alpha,ha))
-    }
-    if (isTRUE(fit1$.measure == "biserial"))      return(.paired_biserial(fit1,fit2,alpha,ha))
-    if (isTRUE(fit1$.measure == "rank_biserial")) return(.paired_rank_biserial(fit1,fit2,alpha,ha))
-    if (isTRUE(fit1$.measure == "point_biserial"))return(.paired_Zou(fit1,fit2,alpha,ha))
-    if (isTRUE(fit1$.measure == "eta_sq"))        return(.paired_eta2(fit1,fit2,alpha,ha))
-    if (isTRUE(fit1$.measure == "pearson")) {
-        if (is.null(fit1$.h1_A)||is.null(fit2$.h1_A))
-            return(.paired_Zou(fit1,fit2,alpha,ha))
-        return(.paired_pearson(fit1,fit2,alpha,ha))
-    }
-    if (isTRUE(fit1$.measure %in% c("partial_r","semi_partial_r")))
-        return(.paired_partial(fit1,fit2,alpha,ha))
-    if (isTRUE(fit1$.measure == "icc"))            return(.paired_icc(fit1,fit2,alpha,ha))
-    if (isTRUE(fit1$.measure == "ccc"))            return(.paired_ccc(fit1,fit2,alpha,ha))
-    if (isTRUE(fit1$.measure == "blomqvist"))      return(.paired_blomqvist(fit1,fit2,alpha,ha))
-    # -- Session 2.18: dCor ----------------------------------------------------
-    if (isTRUE(fit1$.measure == "dcor")) {
-        if (is.null(fit1$.h1_A) || is.null(fit2$.h1_A)) {
-            warning("compare(dcor): .h1_A missing; need method='jackknife'. Falling back to Zou.",
-                    call.=FALSE)
-            return(.paired_Zou(fit1,fit2,alpha,ha))
-        }
-        return(.paired_dcor(fit1, fit2, alpha, ha))
-    }
-    # -- Session 1.5: 5-component MCC / \u03c4_b ------------------------------------
-    N <- fit1$.n; if (N!=fit2$.n) stop("Hawkins paired: n mismatch.",call.=FALSE)
-    phi1<-fit1$.estimate; phi2<-fit2$.estimate
-    G1<-fit1$.G; H1<-fit1$.H; G2<-fit2$.G; H2<-fit2$.H
-    GH1<-sqrt(G1*H1); GH2<-sqrt(G2*H2)
-    proj5<-cbind(h1_A1=fit1$.h1_A,h1_A2=fit2$.h1_A,h1_B1=fit1$.h1_B,h1_B2=fit2$.h1_B,h1_C=fit1$.h1_C)
-    is_tb<-identical(fit1$.measure,"tau_b"); sN<-if(is_tb) 2 else 1
-    deMCC<-phi1-phi2
-    g5<-c(sN/(2*GH1),-sN/(2*GH2),-phi1/(4*H1),phi2/(4*H2),-deMCC/(4*G1))
-    g5z<-g5/(1-deMCC^2); S5<-cov(proj5)
-    SE<-sqrt(4/N*as.vector(t(g5)%*%S5%*%g5)); zSE<-sqrt(4/N*as.vector(t(g5z)%*%S5%*%g5z))
-    za2<-qnorm(1-alpha/2)
-    p<-switch(ha,"two-sided"=2*pnorm(-abs(deMCC)/SE),"greater"=pnorm(deMCC/SE,lower.tail=FALSE),"less"=pnorm(deMCC/SE))
-    zd<-atanh(deMCC)
-    list(estimate=deMCC,se=SE,z_se=zSE,p_value=p,
-         ci_lower=tanh(zd-za2*zSE),ci_upper=tanh(zd+za2*zSE),
-         corr12=NA_real_,method="Hawkins",S5=S5,g5=g5,proj5=proj5)
-}
+# [0.31.37] The .paired_hawkins() override that stood here was one of eleven
+# cumulative copies, and every one was clobbered by 08_corrInfer_compare.R,
+# which loads last under alphabetical sourcing. Replaced by additive
+# registration: order-independent, and resolved by name at call time.
+.register_paired_hawkins("dcor", ".paired_dcor")
+
 
 
 ## == #7  print / tidy extensions ==============================================

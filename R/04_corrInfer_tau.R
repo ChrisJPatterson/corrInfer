@@ -267,6 +267,13 @@ corr_tau_b <- function(x,
                          test_assumptions  = FALSE,
                          alpha_assumptions = 0.05) {
     method <- match.arg(method)
+    # [0.31.30] OPEN-12: "auto" was declared in match.arg() and never
+    # resolved, so .method came back as the literal string "auto" and
+    # .se as NA -- the documented default was non-functional. Phase P
+    # could not have found this: .fit_method_guard() forced these
+    # measures to delta, so the harness never called them by default.
+    # delta is the analytic default; Hawkins and bootstrap are alternatives.
+    if (identical(method, "auto")) method <- "delta"
     transform   <- match.arg(transform)
     .check_retired_method(method, "corr_tau()")
     ha     <- match.arg(ha)
@@ -983,13 +990,16 @@ corr_tau_c <- function(x,
                         y       = NULL,
                         data    = NULL,
                         alpha   = 0.05,
-                        method  = c("delta","bootstrap"),
+                        method = c("auto","delta","bootstrap"),
                         ha      = c("two-sided","greater","less"),
                         transform = c("auto","atanh","logit","none"),
                            n_boot  = 2000L,
                          test_assumptions  = FALSE,
                          alpha_assumptions = 0.05) {
     method <- match.arg(method)
+    # [0.31.31] OPEN-12: "auto" was not even DECLARED, so the default corr() call ERRORED.
+    # tau_c declared NO "auto" at all, so the DEFAULT corr() call -- which passes method = "auto" -- ERRORED outright rather than returning NA.
+    if (identical(method, "auto")) method <- "delta"
     ha     <- match.arg(ha)
 
     # -- Parse inputs ----------------------------------------------------------
@@ -1422,73 +1432,14 @@ corr_tau_c <- function(x,
 #'   - estimand == "tau_b_w"      \u2192 .paired_tau_b_w() (sandwich-w path)
 #' All other measures route to the unchanged session 1.5 logic.
 #' @noRd
-.paired_hawkins <- function(fit1, fit2, alpha, ha) {
+# [0.31.37] The .paired_hawkins() override that stood here was one of eleven
+# cumulative copies, and every one was clobbered by 08_corrInfer_compare.R,
+# which loads last under alphabetical sourcing. Replaced by additive
+# registration: order-independent, and resolved by name at call time.
+.register_paired_hawkins(c("somers_d","gk_gamma"), ".paired_hawkins_2comp")
+.register_paired_hawkins("spearman", ".paired_spearman")
+.register_paired_hawkins("tau_c", ".paired_tau_c")
 
-    # -- Session 2.6 dispatch: Somers' D / GK \u03b3 --------------------------------
-    if (isTRUE(fit1$.measure %in% c("somers_d", "gk_gamma")))
-        return(.paired_hawkins_2comp(fit1, fit2, alpha, ha))
-
-    # -- Session 2.7 dispatch: Spearman \u03c1 -------------------------------------
-    if (isTRUE(fit1$.measure == "spearman"))
-        return(.paired_spearman(fit1, fit2, alpha, ha))
-
-    # -- Session 2.8 dispatch: \u03c4_c (IF-score path) ----------------------------
-    if (isTRUE(fit1$.measure == "tau_c"))
-        return(.paired_tau_c(fit1, fit2, alpha, ha))
-
-    # -- Session 2.8 dispatch: weighted \u03c4_b (sandwich-w path) -----------------
-    if (isTRUE(fit1$.estimand == "tau_b_w"))
-        return(.paired_tau_b_w(fit1, fit2, alpha, ha))
-
-    # -- Session 1.5: 5-component MCC / \u03c4_b path (unchanged) ------------------
-    N <- fit1$.n
-    if (N != fit2$.n)
-        stop("Hawkins paired: fit1$.n != fit2$.n \u2014 not the same subjects.",
-             call.=FALSE)
-
-    phi1 <- fit1$.estimate;  phi2 <- fit2$.estimate
-    G1   <- fit1$.G;   H1 <- fit1$.H
-    G2   <- fit2$.G;   H2 <- fit2$.H
-    GH1  <- sqrt(G1 * H1);   GH2 <- sqrt(G2 * H2)
-
-    proj5 <- cbind(
-        h1_A1 = fit1$.h1_A,
-        h1_A2 = fit2$.h1_A,
-        h1_B1 = fit1$.h1_B,
-        h1_B2 = fit2$.h1_B,
-        h1_C  = fit1$.h1_C
-    )
-
-    is_tau_b <- identical(fit1$.measure, "tau_b")
-    scale_N  <- if (is_tau_b) 2 else 1
-    deMCC    <- phi1 - phi2
-    g5 <- c(
-         scale_N / (2 * GH1),
-        -scale_N / (2 * GH2),
-        -phi1 / (4 * H1),
-         phi2 / (4 * H2),
-        -deMCC / (4 * G1)
-    )
-    g5_z <- g5 / (1 - deMCC^2)
-
-    S5  <- cov(proj5)
-    SE  <- sqrt(4 / N * as.vector(t(g5)   %*% S5 %*% g5))
-    zSE <- sqrt(4 / N * as.vector(t(g5_z) %*% S5 %*% g5_z))
-
-    za2 <- qnorm(1 - alpha / 2)
-    p   <- switch(ha,
-        "two-sided" = 2 * pnorm(-abs(deMCC) / SE),
-        "greater"   = pnorm(deMCC / SE, lower.tail=FALSE),
-        "less"      = pnorm(deMCC / SE, lower.tail=TRUE))
-    z_deMCC <- atanh(deMCC)
-    lo <- tanh(z_deMCC - za2 * zSE)
-    hi <- tanh(z_deMCC + za2 * zSE)
-
-    list(estimate = deMCC,   se = SE,      z_se = zSE,
-         p_value  = p,       ci_lower = lo, ci_upper = hi,
-         corr12   = NA_real_, method = "Hawkins",
-         S5 = S5,  g5 = g5,  proj5 = proj5)
-}
 
 
 ## == #13  power() and size() extensions for \u03c4_c ===============================

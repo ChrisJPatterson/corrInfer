@@ -25,3 +25,62 @@ IND-THEILU	theil_u	estimate	tab_3x3_a	0.276170360540876	1e-08	independent	U(y|x)
 IND-GKLAMBDA	gk_lambda	estimate	tab_3x3_a	0.517857142857143	1e-10	independent	lambda(y|x) = (sum_i max_j n_ij - max_j n_.j)/(n - max_j n_.j)	NA	NA	NA	NA	pending
 IND-DCOR-USTAT	dcor	estimate	xy_dcor	0.508851826066682	1e-08	independent	bias-corrected U-statistic dCor, signed sqrt [package convention]	NA	NA	NA	NA	pending
 IND-ICC-3-1	icc	estimate	icc_M	0.617993082739846	1e-08	independent	Shrout-Fleiss ICC(3,1) = (MSR-MSE)/(MSR+(k-1)MSE)	NA	NA	NA	NA	pending
+SE-ID-PEARSON	pearson	se	xy_se	1	1e-08	identity	delta method: .z_se == .se * |dg/dtheta| at theta = .estimate	NA	NA	NA	NA	pending
+SE-ID-SPEARMAN	spearman	se	xy_se	1	1e-08	identity	delta method: .z_se == .se * |dg/dtheta| at theta = .estimate	NA	NA	NA	NA	pending
+SE-ID-TAU-B	tau_b	se	xy_se_ord	1	1e-08	identity	delta method: .z_se == .se * |dg/dtheta| at theta = .estimate	NA	NA	NA	NA	pending
+SE-ID-SOMERS-D	somers_d	se	xy_se_ord	1	1e-08	identity	delta method: .z_se == .se * |dg/dtheta| at theta = .estimate	NA	NA	NA	NA	pending
+SE-ID-BLOMQVIST	blomqvist	se	xy_se	1	1e-08	identity	delta method: .z_se == .se * |dg/dtheta| at theta = .estimate	NA	NA	NA	NA	pending
+SE-ID-CCC	ccc	se	xy_se	1	1e-08	identity	delta method: .z_se == .se * |dg/dtheta| at theta = .estimate	NA	NA	NA	NA	pending
+SE-ID-POINT-BISERIAL	point_biserial	se	xy_se_bin	1	1e-08	identity	delta method: .z_se == .se * |dg/dtheta| at theta = .estimate	NA	NA	NA	NA	pending
+SE-ID-RANK-BISERIAL	rank_biserial	se	xy_se_bin	1	1e-08	identity	delta method: .z_se == .se * |dg/dtheta| at theta = .estimate	NA	NA	NA	NA	pending
+SE-ID-MCC	mcc	se	tab_3x3_a	1	1e-08	identity	delta method: .z_se == .se * |dg/dtheta| at theta = .estimate	NA	NA	NA	NA	pending
+SE-ID-KAPPA	kappa	se	tab_3x3_a	1	1e-08	identity	delta method: .z_se == .se * |dg/dtheta| at theta = .estimate	NA	NA	NA	NA	pending
+SE-ID-YULE-Q	yule_q	se	tab_2x2_a	1	1e-08	identity	delta method: .z_se == .se * |dg/dtheta| at theta = .estimate	NA	NA	NA	NA	pending
+SE-ID-YULE-Y	yule_y	se	tab_2x2_a	1	1e-08	identity	delta method: .z_se == .se * |dg/dtheta| at theta = .estimate	NA	NA	NA	NA	pending
+SE-ID-POLYCHORIC	polychoric	se	xy_se_ord	1	1e-08	identity	delta method: .z_se == .se * |dg/dtheta| at theta = .estimate	NA	NA	NA	NA	pending
+SE-ID-PARTIAL-R	partial_r	se	xyz_cont	1	1e-08	identity	delta method: .z_se == .se * |dg/dtheta| at theta = .estimate	NA	NA	NA	NA	pending
+SE-ID-DCOR	dcor	se	xy_se	1	1e-08	identity	delta method: .z_se == .se * |dg/dtheta| at theta = .estimate	NA	NA	NA	NA	pending
+SE-ID-HARRELL-C	harrell_c	se	surv_se	1	1e-08	identity	delta method: .z_se == .se * |dg/dtheta| at theta = .estimate	NA	NA	NA	NA	pending
+SE-ID-UNO-C	uno_c	se	surv_se	1	1e-08	identity	delta method: .z_se == .se * |dg/dtheta| at theta = .estimate	NA	NA	NA	NA	pending
+SE-CI-PEARSON-RAW	pearson	se	xy_se	1	1e-10	identity	raw-scale CI half-width == z_{1-alpha/2} * .se	NA	NA	NA	NA	pending
+SE-CI-HARRELL-RAW	harrell_c	se	surv_se	1	1e-10	identity	raw-scale CI half-width == z_{1-alpha/2} * .se	NA	NA	NA	NA	pending
+SE-AUTO-PEARSON	pearson	se	xy_se	1	1e-09	identity	corr() docs: method='auto' (default) selects the recommended method	NA	NA	NA	NA	pending
+SE-AUTO-SPEARMAN	spearman	se	xy_se	1	1e-09	identity	corr() docs: method='auto' (default) selects the recommended method	NA	NA	NA	NA	pending
+SE-AUTO-TAU-B	tau_b	se	xy_se_ord	1	1e-09	identity	corr() docs: method='auto' (default) selects the recommended method	NA	NA	NA	NA	pending
+SE-AUTO-SOMERS-D	somers_d	se	xy_se_ord	1	1e-09	identity	corr() docs: method='auto' (default) selects the recommended method	NA	NA	NA	NA	pending
+SE-AUTO-GK-GAMMA	gk_gamma	se	xy_se_ord	1	1e-09	identity	corr() docs: method='auto' (default) selects the recommended method	NA	NA	NA	NA	pending
+SE-AUTO-CCC	ccc	se	xy_se	1	1e-09	identity	corr() docs: method='auto' (default) selects the recommended method	NA	NA	NA	NA	pending
+MCC-DELTA-EQUIV-MIM-STAR	mcc	se	tab_5x5_delta	1	1e-12	identity	Tamura et al. (2025) Sec 3.1: d^T(diag(pi)-pi pi^T)d == sum(pi d^2) - (sum(pi d))^2	NA	NA	NA	NA	pending
+MCC-DELTA-EQUIV-MAM	mcc	se	tab_5x5_delta	1	1e-12	identity	Tamura et al. (2025) Sec 3.1: d^T(diag(pi)-pi pi^T)d == sum(pi d^2) - (sum(pi d))^2	NA	NA	NA	NA	pending
+MCC-DELTA-EQUIV-MIM	mcc	se	tab_5x5_delta	1	1e-12	identity	Tamura et al. (2025) Sec 3.1: d^T(diag(pi)-pi pi^T)d == sum(pi d^2) - (sum(pi d))^2	NA	NA	NA	NA	pending
+MCC-DELTA-EQUIV-WEIGHTED	mcc	se	mcc_weighted	1	1e-12	identity	weighted sandwich covariance: delta and delta_quad must share the explicit quadratic form	NA	NA	NA	NA	pending
+SE-BOOT-ZSE-CRAMERS-V	cramers_v	se	tab_3x3_a	1	1e-09	identity	bootstrap fit must carry a finite .z_se so ci(scale=) can re-derive	NA	NA	NA	NA	pending
+SE-BOOT-ZSE-MCC	mcc	se	tab_3x3_a	1	1e-09	identity	bootstrap fit must carry a finite .z_se so ci(scale=) can re-derive	NA	NA	NA	NA	pending
+SE-ID-AUC-DELONG	auc_delong	se	surv_se_cens	1	1e-08	identity	delta method: .z_se == .se * |dg/dtheta| at theta = .estimate	NA	NA	NA	NA	pending
+SE-ID-HARRELL-BOOT	harrell_c	se	surv_se_cens	1	1e-08	identity	delta method: .z_se == .se * |dg/dtheta| at theta = .estimate	NA	NA	NA	NA	pending
+SE-ID-UNO-BOOT	uno_c	se	surv_se_cens	1	1e-08	identity	delta method: .z_se == .se * |dg/dtheta| at theta = .estimate	NA	NA	NA	NA	pending
+SE-ID-AUC-BOOT	auc_delong	se	surv_se_cens	1	1e-08	identity	delta method: .z_se == .se * |dg/dtheta| at theta = .estimate	NA	NA	NA	NA	pending
+SE-ID-PEARSON-BOOT	pearson	se	xy_se	1	1e-08	identity	delta method: .z_se == .se * |dg/dtheta| at theta = .estimate	NA	NA	NA	NA	pending
+SE-ID-PEARSON-JACK	pearson	se	xy_se	1	1e-08	identity	delta method: .z_se == .se * |dg/dtheta| at theta = .estimate	NA	NA	NA	NA	pending
+XM-YULEQ-EQ-GKGAMMA	yule_q	estimate	tab_2x2_yule	1	1e-10	identity	Yule's Q == Goodman-Kruskal gamma for a 2x2 table	NA	NA	NA	NA	pending
+SE-ID-CCC-BOOT	ccc	se	xy_se	1	1e-08	identity	delta method: .z_se == .se * |dg/dtheta| at theta = .estimate	NA	NA	NA	NA	pending
+SE-ID-CCC-JACK	ccc	se	xy_se	1	1e-08	identity	delta method: .z_se == .se * |dg/dtheta| at theta = .estimate	NA	NA	NA	NA	pending
+SE-ID-BLOMQVIST-BOOT	blomqvist	se	xy_se	1	1e-08	identity	delta method: .z_se == .se * |dg/dtheta| at theta = .estimate	NA	NA	NA	NA	pending
+SE-ID-PARTIAL-BOOT	partial_r	se	xyz_cont	1	1e-08	identity	delta method: .z_se == .se * |dg/dtheta| at theta = .estimate	NA	NA	NA	NA	pending
+SE-ID-SEMIPARTIAL-BOOT	semi_partial_r	se	xyz_cont	1	1e-08	identity	delta method: .z_se == .se * |dg/dtheta| at theta = .estimate	NA	NA	NA	NA	pending
+SE-ID-POINTBIS-BOOT	point_biserial	se	xy_se_bin	1	1e-08	identity	delta method: .z_se == .se * |dg/dtheta| at theta = .estimate	NA	NA	NA	NA	pending
+SE-ID-BISERIAL-BOOT	biserial	se	xy_se_bin	1	1e-08	identity	delta method: .z_se == .se * |dg/dtheta| at theta = .estimate	NA	NA	NA	NA	pending
+SE-ID-BISERIAL	biserial	se	xy_se_bin	1	1e-08	identity	delta method: .z_se == .se * |dg/dtheta| at theta = .estimate	NA	NA	NA	NA	pending
+SE-ID-RANKBIS-JACK	rank_biserial	se	xy_se_bin	1	1e-08	identity	delta method: .z_se == .se * |dg/dtheta| at theta = .estimate	NA	NA	NA	NA	pending
+SE-ID-POLYSERIAL-BOOT	polyserial	se	xy_se_ord	1	1e-08	identity	delta method: .z_se == .se * |dg/dtheta| at theta = .estimate	NA	NA	NA	NA	pending
+SE-ID-ETASQ-BOOT	eta_sq	se	y_grp	1	1e-08	identity	delta method: .z_se == .se * |dg/dtheta| at theta = .estimate	NA	NA	NA	NA	pending
+SE-ID-YULEQ-BOOT	yule_q	se	tab_2x2_yule	1	1e-08	identity	delta method: .z_se == .se * |dg/dtheta| at theta = .estimate	NA	NA	NA	NA	pending
+SE-ID-YULEQ-HAWKINS	yule_q	se	tab_2x2_yule	1	1e-08	identity	delta method: .z_se == .se * |dg/dtheta| at theta = .estimate	NA	NA	NA	NA	pending
+SE-ID-YULEY-BOOT	yule_y	se	tab_2x2_yule	1	1e-08	identity	delta method: .z_se == .se * |dg/dtheta| at theta = .estimate	NA	NA	NA	NA	pending
+H1-CENTERED-PEARSON	pearson	h1	xy_se	0	1e-09	identity	Hoeffding-Hajek influence scores are centred: mean(h1_A) == 0	NA	NA	NA	NA	pending
+H1-LENGTH-PEARSON	pearson	h1	xy_se	1	1e-12	identity	one influence score per observation	NA	NA	NA	NA	pending
+H1-CENTERED-SPEARMAN	spearman	h1	xy_se	0	1e-09	identity	influence scores centred; .h1_A requires method = 'Hawkins'	NA	NA	NA	NA	pending
+H1-PRESENT-MCC-HAWKINS	mcc	h1	tab_3x3_a	1	1e-12	identity	method='Hawkins' must populate .h1_A or compare() paired silently falls back	NA	NA	NA	NA	pending
+DEFAULT-PATH-ALL-MEASURES	<all>	method	default_path_sweep	0	0.5	identity	corr()'s documented default must resolve to a real method with a finite SE, for every measure	NA	NA	NA	NA	pending
+PAIRED-HAWKINS-REGISTRY	<compare>	dispatch	registry	20	0.5	identity	every measure shipping a paired-Hawkins handler must have it reachable	NA	NA	NA	NA	pending
+PAIRED-HAWKINS-DISPATCH	pearson	dispatch	xy_se	1	1e-12	identity	compare(design='paired', method='Hawkins') must reach the registered handler	NA	NA	NA	NA	pending

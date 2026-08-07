@@ -249,6 +249,9 @@ corr_cramers_v <- function(data     = NULL,
                          alpha_assumptions = 0.05) {
     .check_retired_method(method, "corr_cramers_v()")
     method   <- match.arg(method)
+    # [0.31.31] OPEN-12: "auto" was declared and never resolved, leaving .method = "auto" and .se = NA.
+    # delta is the analytic default; ncp inverts the noncentral chi-square for the interval and bootstrap resamples.
+    if (identical(method, "auto")) method <- "delta"
     transform   <- match.arg(transform)
     estimand <- match.arg(estimand)
     ha       <- match.arg(ha)
@@ -292,6 +295,22 @@ corr_cramers_v <- function(data     = NULL,
         fit$.ci_lower    <- bt$ci_lower
         fit$.ci_upper    <- bt$ci_upper
         fit$.n_boot_valid <- as.integer(bt$n_boot_valid)
+        # [0.31.19] OPEN-15. This early tab-input branch assembles its own
+        # corr_fit and returns before the main assembly at the end of the
+        # function, which is the only place .z_se/.z_transform were ever set.
+        # A tab-input bootstrap fit therefore carried .z_se = NA AND
+        # .z_transform = NA.
+        #
+        # Consequence: ci(scale = "logit") had nothing to re-derive from, and
+        # .ci_with_transform() deliberately does not extend its missing-.z_se
+        # fallback to "logit". So bootstrap/none and bootstrap/logit returned
+        # identical intervals and the manifest enumerated one computation as
+        # two strata -- the only transform-axis collision across all P.1-P.4.
+        #
+        # "logit" is hardcoded to match the main assembly below, which does
+        # the same, so ci(scale=) behaves identically for delta and bootstrap.
+        fit$.z_transform <- "logit"
+        fit$.z_se        <- .se_to_z_se(bt$SE, .V_est_bt, "logit")
         return(.post_process_fit(fit,
                            test_assumptions_arg = test_assumptions,
                            raw_data   = NULL,

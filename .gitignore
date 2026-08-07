@@ -1,2 +1,9 @@
 .DS_Store
 *.bak
+# ── campaign output: regenerable, and large ──────────────────────────────
+results/
+dgps/*.rds
+manifest/*_PRE_*.tsv
+scratch/*.rds
+.Rhistory
+.RData

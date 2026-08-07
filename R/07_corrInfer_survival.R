@@ -202,23 +202,118 @@
 #' @param ha     Alternative hypothesis direction
 #' @return corr_fit with measure = "auc_delong"
 #' @export
+
+#' Bootstrap resampler shared by all three survival measures
+#'
+#' All three share the `.parse_survival()` -> `stats_fn(inp)` contract, so one
+#' resampler covers them. Resamples SUBJECTS with replacement, re-parses, and
+#' recomputes.
+#'
+#' Two details that are easy to get wrong:
+#'
+#' 1. `.uno_stats()` calls `.km_censoring()` internally on whatever `inp` it
+#'    receives, so the censoring distribution is re-estimated inside every
+#'    replicate automatically. The classic IPCW bootstrap error -- reusing the
+#'    original-sample Kaplan-Meier -- is impossible here by construction.
+#' 2. `tau` must be FIXED at the original-sample value and passed through, not
+#'    recomputed per replicate. `corr_uno()` defaults tau to the sample 75th
+#'    percentile; letting each replicate pick its own would resample the
+#'    ESTIMAND rather than the estimator, and the resulting spread would not
+#'    be a standard error of anything.
+#'
+#' NB an explicit loop, not `replicate()`: that builds an anonymous
+#' `function(...)` whose `...` shadows the enclosing one, so `stats_fn(sub, ...)`
+#' silently receives the loop index as an extra argument and every replicate
+#' errors into NA.
+#'
+#' @return list(SE, ci_lower, ci_upper, n_boot_valid)
+#' @keywords internal
+.bootstrap_survival <- function(inp, stats_fn, field, n_boot = 500,
+                                alpha = 0.05, ...) {
+    n     <- inp$n
+    extra <- list(...)
+    est   <- rep(NA_real_, n_boot)
+    for (b in seq_len(n_boot)) {
+        idx <- sample.int(n, n, replace = TRUE)
+        sub <- tryCatch(suppressWarnings(
+                   .parse_survival(time   = inp$time[idx],
+                                   status = inp$status[idx],
+                                   risk   = inp$risk[idx])),
+                   error = function(e) NULL)
+        if (is.null(sub)) next
+        est[b] <- tryCatch(
+            as.numeric(do.call(stats_fn, c(list(sub), extra))[[field]])[1],
+            error = function(e) NA_real_)
+    }
+    v <- est[is.finite(est)]
+    if (length(v) < 2L)
+        return(list(SE = NA_real_, ci_lower = NA_real_, ci_upper = NA_real_,
+                    n_boot_valid = length(v)))
+    list(SE           = stats::sd(v),
+         ci_lower     = unname(stats::quantile(v, alpha/2)),
+         ci_upper     = unname(stats::quantile(v, 1 - alpha/2)),
+         n_boot_valid = length(v))
+}
+
 corr_auc <- function(time, status, risk, data=NULL, alpha=0.05,
+                      method = c("auto","delta","bootstrap"),
+                      n_boot = 500L,
                       ha=c("two-sided","greater","less"),
                          test_assumptions  = FALSE,
                          alpha_assumptions = 0.05) {
-    ha  <- match.arg(ha)
+    ha     <- match.arg(ha)
+    method <- match.arg(method)
+    # Resolve "auto" HERE rather than leaving it to fall through. OPEN-12
+    # records nine measures that declare "auto" and never resolve it, leaving
+    # .se = NA and .method as the literal string "auto"; there is no reason to
+    # add three more. delta is the recommended default: it is analytic, and
+    # bootstrap costs n_boot refits of an O(n^2) estimator.
+    if (identical(method, "auto")) method <- "delta"
     inp <- .parse_survival(time=time, status=status, risk=risk, data=data)
     st  <- .auc_delong_stats(inp)
 
     AUC  <- st$AUC;  r_rb <- st$r_rb
+    se   <- st$se / 2      # st$se is on the r_rb scale; AUC scale is half
     z_se <- st$z_se
+
+    # [0.31.24] Bootstrap branch. corr_auc keeps its analytic SE on the
+    # rank-biserial scale (se_rb) with z_se derived from it, so the bootstrap
+    # override has to replace BOTH -- setting se alone would leave z_se
+    # analytic and the two mutually inconsistent, which is the OPEN-13 defect
+    # in a new place.
+    boot_ci <- NULL;  n_boot_valid <- NA_integer_
+    if (identical(method, "bootstrap")) {
+        bt <- .bootstrap_survival(inp, .auc_delong_stats, "AUC",
+                                  n_boot = n_boot, alpha = alpha)
+        se           <- bt$SE
+        boot_ci      <- c(bt$ci_lower, bt$ci_upper)
+        n_boot_valid <- as.integer(bt$n_boot_valid)
+        z_se <- if (isTRUE(is.finite(se)) && se > 0 && AUC > 0 && AUC < 1)
+                    se / (2*AUC*(1-AUC)) else NA_real_
+    }
 
     ci_lower <- NA_real_;  ci_upper <- NA_real_;  p_value <- NA_real_
     if (!is.na(r_rb) && !is.na(z_se) && z_se > 0) {
         za2      <- qnorm(1 - alpha/2)
-        z_r      <- atanh(r_rb)
-        ci_lower <- (tanh(z_r - za2*z_se) + 1) / 2   # back to AUC scale
-        ci_upper <- (tanh(z_r + za2*z_se) + 1) / 2
+            # [0.31.23] OPEN-13 labelling defect. The interval was built on
+            # atanh(2*theta-1) while .z_transform declared "logit", so anything
+            # re-deriving from .z_se applied the wrong Jacobian -- Stage 0's
+            # delta identity reported exactly 0.5 for all three survival
+            # measures.
+            #
+            # No new transform vocabulary is needed, because
+            #     atanh(2*theta-1) == 0.5 * logit(theta)     exactly
+            # and the two scales give IDENTICAL intervals after
+            # back-transformation, since plogis(2x) == (tanh(x)+1)/2. So the
+            # honest fix is to say "logit" and mean it: z_se on the logit
+            # scale (twice the atanh-of-2theta-1 value) and the interval built
+            # with qlogis/plogis. Endpoints are unchanged to machine precision
+            # -- verified at theta = 0.28/0.45/0.5627/0.71 -- and the p-value
+            # is unchanged too, since qlogis(theta) and z_se both double.
+            z_se     <- 2 * z_se                     # atanh(2A-1) -> logit(A)
+        z_r      <- stats::qlogis(AUC)
+        ci_lower <- stats::plogis(z_r - za2*z_se)
+        ci_upper <- stats::plogis(z_r + za2*z_se)
         p_value  <- switch(ha,
             "two-sided" = 2*pnorm(-abs(z_r)/z_se),
             "greater"   = pnorm(z_r/z_se, lower.tail=FALSE),
@@ -227,8 +322,14 @@ corr_auc <- function(time, status, risk, data=NULL, alpha=0.05,
 
     fit <- new_corr_fit(
         .estimate=AUC, .measure="auc_delong", .estimand="AUC",
-        .method="DeLong", .n=inp$n, .n_eff=as.numeric(inp$n), .alpha=alpha,
-        .se=st$se/2,   # SE on AUC scale = SE(r_rb)/2
+        .method=if (identical(method,"bootstrap")) "bootstrap" else "DeLong",
+        .n_boot=if (identical(method,"bootstrap")) as.integer(n_boot) else NA_integer_,
+        .n_boot_valid=n_boot_valid, .n=inp$n, .n_eff=as.numeric(inp$n), .alpha=alpha,
+        # .se reads the LOCAL variable, not st$se, so the bootstrap override
+        # reaches it. Reading st$se here meant a bootstrap fit reported the
+        # analytic SE alongside a bootstrap z_se -- mutually inconsistent, and
+        # it showed up as a delta-identity ratio of 0.973 instead of 1.
+        .se=se,
         .z_se=z_se,
         .z_transform  = "logit", .p_value=p_value,
         .ci_lower=ci_lower, .ci_upper=ci_upper,
@@ -259,13 +360,24 @@ corr_auc <- function(time, status, risk, data=NULL, alpha=0.05,
     V1 <- numeric(n_ev)
     V0 <- numeric(n)
 
+    # [0.31.22] OPEN-13 Defect A. abar/bbar accumulate each subject's
+    # concordant and usable pair counts in BOTH roles -- as the earlier
+    # (event) member and as the later member. The previous SE used only the
+    # earlier-member projections, which is the one-of-two-roles defect.
+    abar <- numeric(n);  bbar <- numeric(n)
+
     for (ii in seq_along(ev_idx)) {
         i     <- ev_idx[ii]
         j_set <- which(time > time[i])
         nj    <- length(j_set)
         if (nj == 0L) { V1[ii] <- NA_real_; next }
-        conc_ij <- sum(risk[i] > risk[j_set]) + 0.5*sum(risk[i] == risk[j_set])
+        w_ij    <- (risk[i] > risk[j_set]) + 0.5*(risk[i] == risk[j_set])
+        conc_ij <- sum(w_ij)
         n_conc  <- n_conc + conc_ij
+        abar[i]     <- abar[i]     + conc_ij   # i as earlier member
+        bbar[i]     <- bbar[i]     + nj
+        abar[j_set] <- abar[j_set] + w_ij      # each j as later member
+        bbar[j_set] <- bbar[j_set] + 1
         n_pairs <- n_pairs + nj
         V1[ii]  <- conc_ij / nj
     }
@@ -282,10 +394,54 @@ corr_auc <- function(time, status, risk, data=NULL, alpha=0.05,
 
     h1_A <- V1 - C;  h1_A[is.na(h1_A)] <- 0
     h1_B <- V0 - C;  h1_B[is.na(h1_B)] <- 0
-    se   <- sqrt(var(h1_A, na.rm=TRUE)/n_ev + var(h1_B, na.rm=TRUE)/n)
 
+    # [0.31.22] OPEN-13 Defect A FIXED. C is a ratio of two U-statistics of
+    # degree 2 -- concordant usable pairs over usable pairs -- so the delta
+    # method gives the per-subject influence
+    #
+    #     psi_i = (abar_i - C * bbar_i) / B,      SE = sqrt(sum(psi_i^2))
+    #
+    # with abar_i / bbar_i counting pairs containing subject i IN EITHER ROLE.
+    #
+    # Validated against two independent references before adoption, at
+    # n = 80/150 and 0%/30% censoring:
+    #   ratio to the empirical SD of C-hat : 0.917, 0.970, 0.957, 0.973
+    #                                        (converging to 1 with n)
+    #   ratio to a delete-one jackknife    : 0.981, 0.990, 0.978, 0.988
+    # The jackknife uses no U-statistic algebra, so agreeing with it checks
+    # the derivation rather than re-checking the same assumption twice.
+    #
+    # SUPERSEDED (kept for the record): the previous form was DeLong's
+    # TWO-SAMPLE variance
+    # S10/n1 + S01/n0, which is correct for a two-sample AUC where cases and
+    # controls are disjoint. Harrell's C is a ONE-sample U-statistic: every
+    # subject plays both the earlier- and later-member role, so the two
+    # projections are computed on overlapping subjects and adding their
+    # variances double-counts.
+    #
+    # Measured, uncensored, n = 100 over 250 replicates: this gives 0.0378537
+    # against an empirical SD of C-hat of 0.0281525 -- inflated by 1.345x. An
+    # independent U-statistic implementation using a single per-subject Hajek
+    # projection gives 0.0274070, correct to 2.6%.
+    #
+    # LEFT AS-IS DELIBERATELY. A first attempt to rebuild the projection from
+    # h1_A and h1_B (combining roles, then Var = var(h1)/n) landed at 0.649x
+    # the truth -- overcorrecting by as much as the original overshot. The
+    # correct one-sample variance for a RATIO of U-statistics under censoring
+    # needs deriving, not reconstructing by analogy from the components that
+    # happen to be lying around. Tracked in OPEN-13; do not patch by pattern.
+    #   se <- sqrt(var(h1_A)/n_ev + var(h1_B)/n)      # <- superseded
+    psi  <- (abar - C * bbar) / n_pairs
+    se   <- sqrt(sum(psi^2))
+
+    # h1_A / h1_B retained unchanged: .paired_harrell() consumes them for
+    # paired comparisons. NOTE those projections are the same one-sided
+    # objects the SE above no longer uses, so .paired_harrell() plausibly
+    # carries the identical defect. Not changed here -- it needs its own
+    # validation against a paired coverage simulation, and guessing is what
+    # produced the 0.649x overcorrection at 0.31.20.
     list(C=C, n_conc=n_conc, n_pairs=n_pairs,
-         V1=V1, V0=V0, se=se, h1_A=h1_A, h1_B=h1_B)
+         V1=V1, V0=V0, se=se, h1_A=h1_A, h1_B=h1_B, psi=psi)
 }
 
 
@@ -306,29 +462,83 @@ corr_auc <- function(time, status, risk, data=NULL, alpha=0.05,
 #' @return corr_fit with measure = "harrell_c"
 #' @export
 corr_harrell <- function(time, status, risk, data=NULL, alpha=0.05,
+                      method = c("auto","delta","bootstrap"),
+                      n_boot = 500L,
                           ha=c("two-sided","greater","less"),
                          test_assumptions  = FALSE,
                          alpha_assumptions = 0.05) {
-    ha  <- match.arg(ha)
+    ha     <- match.arg(ha)
+    method <- match.arg(method)
+    # Resolve "auto" HERE rather than leaving it to fall through. OPEN-12
+    # records nine measures that declare "auto" and never resolve it, leaving
+    # .se = NA and .method as the literal string "auto"; there is no reason to
+    # add three more. delta is the recommended default: it is analytic, and
+    # bootstrap costs n_boot refits of an O(n^2) estimator.
+    if (identical(method, "auto")) method <- "delta"
     inp <- .parse_survival(time=time, status=status, risk=risk, data=data)
     st  <- .harrell_stats(inp)
 
     C    <- st$C;  se <- st$se
+    # [0.31.24] Bootstrap branch. tau is taken from the ORIGINAL fit and passed
+    # through, never recomputed per replicate -- otherwise each replicate would
+    # target a different estimand and the spread would not be a standard error
+    # of anything.
+    boot_ci <- NULL;  n_boot_valid <- NA_integer_
+    if (identical(method, "bootstrap")) {
+        bt <- .bootstrap_survival(inp, .harrell_stats, "C",
+                                  n_boot = n_boot, alpha = alpha)
+        se           <- bt$SE
+        boot_ci      <- c(bt$ci_lower, bt$ci_upper)
+        n_boot_valid <- as.integer(bt$n_boot_valid)
+    }
+    # [0.31.20] OPEN-13. Was se / (1 - (2C-1)^2), which applies the atanh
+    # derivative to u = 2C-1 but omits the chain-rule factor du/dC = 2.
+    #
+    # The transform here is atanh(2C-1), and atanh(2C-1) == 0.5 * logit(C)
+    # EXACTLY, so d/dC = 1/(2C(1-C)). Since 1-(2C-1)^2 == 4C(1-C) identically,
+    # the old expression was se/(4C(1-C)) -- half the correct value, and
+    # exactly 1/4 of what the declared .z_transform = "logit" implies. That
+    # 0.2500 is the ratio Stage 0's delta-method identity has been reporting.
     z_se <- if (!is.na(C) && !is.na(se) && se > 0 && abs(2*C-1) < 1)
-                se / (1 - (2*C-1)^2) else NA_real_
+                2 * se / (1 - (2*C-1)^2) else NA_real_
 
     ci_lower <- NA_real_;  ci_upper <- NA_real_;  p_value <- NA_real_
     if (!is.na(C) && !is.na(se) && se > 0) {
         za2 <- qnorm(1 - alpha/2)
         if (!is.na(z_se) && z_se > 0) {
             # Fisher z on 2*C-1 (= rank-biserial r scale)
-            z_c      <- atanh(2*C - 1)
-            ci_lower <- (tanh(z_c - za2*z_se) + 1) / 2
-            ci_upper <- (tanh(z_c + za2*z_se) + 1) / 2
+            # [0.31.23] OPEN-13 labelling defect. The interval was built on
+            # atanh(2*theta-1) while .z_transform declared "logit", so anything
+            # re-deriving from .z_se applied the wrong Jacobian -- Stage 0's
+            # delta identity reported exactly 0.5 for all three survival
+            # measures.
+            #
+            # No new transform vocabulary is needed, because
+            #     atanh(2*theta-1) == 0.5 * logit(theta)     exactly
+            # and the two scales give IDENTICAL intervals after
+            # back-transformation, since plogis(2x) == (tanh(x)+1)/2. So the
+            # honest fix is to say "logit" and mean it: z_se on the logit
+            # scale (twice the atanh-of-2theta-1 value) and the interval built
+            # with qlogis/plogis. Endpoints are unchanged to machine precision
+            # -- verified at theta = 0.28/0.45/0.5627/0.71 -- and the p-value
+            # is unchanged too, since qlogis(theta) and z_se both double.
+            z_se     <- 2 * z_se                     # atanh(2C-1) -> logit(C)
+            z_c      <- stats::qlogis(C)
+            ci_lower <- stats::plogis(z_c - za2*z_se)
+            ci_upper <- stats::plogis(z_c + za2*z_se)
             p_value  <- switch(ha,
                 "two-sided" = 2*pnorm(-abs(z_c)/z_se),
                 "greater"   = pnorm(z_c/z_se, lower.tail=FALSE),
                 "less"      = pnorm(z_c/z_se))
+            # Percentile interval for the bootstrap: it respects the bounded
+            # support of a concordance index, whereas a Wald or logit interval
+            # built from a bootstrap SD discards the shape information the
+            # resampling just produced. .se and .z_se are still populated from
+            # the bootstrap SD so the delta identity holds and ci(scale=) can
+            # re-derive -- see OPEN-15 on bootstrap fits that fail to.
+            if (!is.null(boot_ci) && all(is.finite(boot_ci))) {
+                ci_lower <- boot_ci[1];  ci_upper <- boot_ci[2]
+            }
         } else {
             ci_lower <- C - za2*se;  ci_upper <- C + za2*se
         }
@@ -336,7 +546,9 @@ corr_harrell <- function(time, status, risk, data=NULL, alpha=0.05,
 
     fit <- new_corr_fit(
         .estimate=C, .measure="harrell_c", .estimand="C",
-        .method="DeLong_concordance", .n=inp$n, .n_eff=as.numeric(inp$n), .alpha=alpha,
+        .method=if (identical(method,"bootstrap")) "bootstrap" else "DeLong_concordance",
+        .n_boot=if (identical(method,"bootstrap")) as.integer(n_boot) else NA_integer_,
+        .n_boot_valid=n_boot_valid, .n=inp$n, .n_eff=as.numeric(inp$n), .alpha=alpha,
         .se=se, .z_se=z_se,
         .z_transform  = "logit", .p_value=p_value,
         .ci_lower=ci_lower, .ci_upper=ci_upper,
@@ -390,6 +602,13 @@ corr_harrell <- function(time, status, risk, data=NULL, alpha=0.05,
     # \u03c8_i = (psi_vec[i] - C_uno * w_i * n_j_i) / Uno_den
     # Simpler: h1_i = (V1_i - C_uno) where V1_i = conc_ij / n_j_i weighted
     # Uno (2011) eq. 3.3: SE = sqrt(\u03a3_i \u03c8_i\u00b2) / n
+    # [0.31.22] OPEN-13 Defect A. Each pair (i,j) contributes w_i*c_ij to the
+    # numerator and w_i to the denominator, so BOTH members carry influence.
+    # The previous version assigned influence only to the event member i,
+    # leaving every subject's later-member role out -- a one-sided influence
+    # function, which underestimates variance. Same defect as harrell_c's, and
+    # it produced 0.936 coverage against a nominal 0.95 over 3000 replicates.
+    abar <- numeric(n);  bbar <- numeric(n)
     for (ii in seq_along(ev_idx)) {
         i <- ev_idx[ii]
         if (time[i] > tau) next
@@ -397,11 +616,22 @@ corr_harrell <- function(time, status, risk, data=NULL, alpha=0.05,
         j_set <- which(time > time[i])
         nj    <- length(j_set)
         if (nj == 0L) next
-        conc_ij   <- sum(risk[i] > risk[j_set])
-        psi_vec[i] <- (w_i * conc_ij - C_uno * w_i * nj) / Uno_den
+        c_ij      <- as.numeric(risk[i] > risk[j_set])
+        conc_ij   <- sum(c_ij)
+        abar[i]     <- abar[i]     + w_i * conc_ij   # i as earlier member
+        bbar[i]     <- bbar[i]     + w_i * nj
+        abar[j_set] <- abar[j_set] + w_i * c_ij      # each j as later member
+        bbar[j_set] <- bbar[j_set] + w_i
     }
+    psi_vec <- (abar - C_uno * bbar) / Uno_den
     # Uno (2011): SE = sqrt(Sigma psi_i^2); NOT divided by n.
     # psi_i already scales by 1/Uno_den; extra /n causes ~sqrt(n) underestimate.
+    #
+    # CAVEAT: the IPCW weights w_i depend on the KM censoring estimate, which
+    # is itself estimated from the same data. A fully correct influence
+    # function carries an additional term for that estimation. It is not
+    # included here, so some residual under-coverage may remain at heavy
+    # censoring; the coverage check is what decides.
     se <- sqrt(sum(psi_vec^2))
 
     list(C_uno=C_uno, tau=tau, Uno_num=Uno_num, Uno_den=Uno_den,
@@ -426,28 +656,85 @@ corr_harrell <- function(time, status, risk, data=NULL, alpha=0.05,
 #' @return corr_fit with measure = "uno_c"
 #' @export
 corr_uno <- function(time, status, risk, data=NULL, tau=NULL, alpha=0.05,
+                      method = c("auto","delta","bootstrap"),
+                      n_boot = 500L,
                       ha=c("two-sided","greater","less"),
                          test_assumptions  = FALSE,
                          alpha_assumptions = 0.05) {
-    ha  <- match.arg(ha)
+    ha     <- match.arg(ha)
+    method <- match.arg(method)
+    # Resolve "auto" HERE rather than leaving it to fall through. OPEN-12
+    # records nine measures that declare "auto" and never resolve it, leaving
+    # .se = NA and .method as the literal string "auto"; there is no reason to
+    # add three more. delta is the recommended default: it is analytic, and
+    # bootstrap costs n_boot refits of an O(n^2) estimator.
+    if (identical(method, "auto")) method <- "delta"
     inp <- .parse_survival(time=time, status=status, risk=risk, data=data)
     st  <- .uno_stats(inp, tau=tau)
 
     C_uno <- st$C_uno;  se <- st$se
+    # [0.31.24] Bootstrap branch. tau is taken from the ORIGINAL fit and passed
+    # through, never recomputed per replicate -- otherwise each replicate would
+    # target a different estimand and the spread would not be a standard error
+    # of anything.
+    boot_ci <- NULL;  n_boot_valid <- NA_integer_
+    if (identical(method, "bootstrap")) {
+        bt <- .bootstrap_survival(inp, .uno_stats, "C_uno",
+                                  n_boot = n_boot, alpha = alpha,
+                                  tau = st$tau)
+        se           <- bt$SE
+        boot_ci      <- c(bt$ci_lower, bt$ci_upper)
+        n_boot_valid <- as.integer(bt$n_boot_valid)
+    }
+    # [0.31.21] OPEN-13. Same omitted chain-rule factor as corr_harrell():
+    # the transform is atanh(2C-1) == 0.5*logit(C), so d/dC = 1/(2C(1-C)),
+    # and since 1-(2C-1)^2 == 4C(1-C) identically the old expression was half
+    # the correct value.
+    #
+    # Unlike harrell_c, uno_c has NO second offsetting defect: its IPCW
+    # sandwich SE is already correct (.se / empirical SD = 0.9565 at n = 120,
+    # 250 reps, 25% censoring; bootstrap independently gave 0.977). So the
+    # narrow interval was uncompensated here and coverage was correspondingly
+    # worse -- 0.648 against harrell_c's 0.768.
     z_se  <- if (!is.na(C_uno) && !is.na(se) && se > 0 && abs(2*C_uno-1) < 1)
-                 se / (1 - (2*C_uno-1)^2) else NA_real_
+                 2 * se / (1 - (2*C_uno-1)^2) else NA_real_
 
     ci_lower <- NA_real_;  ci_upper <- NA_real_;  p_value <- NA_real_
     if (!is.na(C_uno) && !is.na(se) && se > 0) {
         za2 <- qnorm(1 - alpha/2)
         if (!is.na(z_se) && z_se > 0) {
-            z_c      <- atanh(2*C_uno - 1)
-            ci_lower <- (tanh(z_c - za2*z_se) + 1) / 2
-            ci_upper <- (tanh(z_c + za2*z_se) + 1) / 2
+            # [0.31.23] OPEN-13 labelling defect. The interval was built on
+            # atanh(2*theta-1) while .z_transform declared "logit", so anything
+            # re-deriving from .z_se applied the wrong Jacobian -- Stage 0's
+            # delta identity reported exactly 0.5 for all three survival
+            # measures.
+            #
+            # No new transform vocabulary is needed, because
+            #     atanh(2*theta-1) == 0.5 * logit(theta)     exactly
+            # and the two scales give IDENTICAL intervals after
+            # back-transformation, since plogis(2x) == (tanh(x)+1)/2. So the
+            # honest fix is to say "logit" and mean it: z_se on the logit
+            # scale (twice the atanh-of-2theta-1 value) and the interval built
+            # with qlogis/plogis. Endpoints are unchanged to machine precision
+            # -- verified at theta = 0.28/0.45/0.5627/0.71 -- and the p-value
+            # is unchanged too, since qlogis(theta) and z_se both double.
+            z_se     <- 2 * z_se                     # atanh(2C-1) -> logit(C)
+            z_c      <- stats::qlogis(C_uno)
+            ci_lower <- stats::plogis(z_c - za2*z_se)
+            ci_upper <- stats::plogis(z_c + za2*z_se)
             p_value  <- switch(ha,
                 "two-sided" = 2*pnorm(-abs(z_c)/z_se),
                 "greater"   = pnorm(z_c/z_se, lower.tail=FALSE),
                 "less"      = pnorm(z_c/z_se))
+            # Percentile interval for the bootstrap: it respects the bounded
+            # support of a concordance index, whereas a Wald or logit interval
+            # built from a bootstrap SD discards the shape information the
+            # resampling just produced. .se and .z_se are still populated from
+            # the bootstrap SD so the delta identity holds and ci(scale=) can
+            # re-derive -- see OPEN-15 on bootstrap fits that fail to.
+            if (!is.null(boot_ci) && all(is.finite(boot_ci))) {
+                ci_lower <- boot_ci[1];  ci_upper <- boot_ci[2]
+            }
         } else {
             ci_lower <- C_uno - za2*se;  ci_upper <- C_uno + za2*se
         }
@@ -455,7 +742,9 @@ corr_uno <- function(time, status, risk, data=NULL, tau=NULL, alpha=0.05,
 
     fit <- new_corr_fit(
         .estimate=C_uno, .measure="uno_c", .estimand="C_uno",
-        .method="Uno_IPCW", .n=inp$n, .n_eff=as.numeric(inp$n), .alpha=alpha,
+        .method=if (identical(method,"bootstrap")) "bootstrap" else "Uno_IPCW",
+        .n_boot=if (identical(method,"bootstrap")) as.integer(n_boot) else NA_integer_,
+        .n_boot_valid=n_boot_valid, .n=inp$n, .n_eff=as.numeric(inp$n), .alpha=alpha,
         .se=se, .z_se=z_se,
         .z_transform  = "logit", .p_value=p_value,
         .ci_lower=ci_lower, .ci_upper=ci_upper,
@@ -531,73 +820,14 @@ corr_uno <- function(time, status, risk, data=NULL, tau=NULL, alpha=0.05,
 
 ## == #7  .paired_hawkins() \u2014 adds survival dispatches ==========================
 
-.paired_hawkins <- function(fit1, fit2, alpha, ha) {
-    if (isTRUE(fit1$.measure %in% c("somers_d","gk_gamma")))
-        return(.paired_hawkins_2comp(fit1, fit2, alpha, ha))
-    if (isTRUE(fit1$.measure == "spearman"))
-        return(.paired_spearman(fit1, fit2, alpha, ha))
-    if (isTRUE(fit1$.measure == "tau_c"))
-        return(.paired_tau_c(fit1, fit2, alpha, ha))
-    if (isTRUE(fit1$.estimand == "tau_b_w"))
-        return(.paired_tau_b_w(fit1, fit2, alpha, ha))
-    if (isTRUE(fit1$.measure == "polychoric")) {
-        d1<-fit1$.dphi; d2<-fit2$.dphi
-        if (is.null(d1)||is.null(d2)||length(d1)!=length(d2))
-            return(.paired_Zou(fit1,fit2,alpha,ha))
-        return(.paired_delta(fit1,fit2,alpha,ha))
-    }
-    if (isTRUE(fit1$.measure == "polyserial")) {
-        if (is.null(fit1$.h1_A)||is.null(fit2$.h1_A))
-            return(.paired_Zou(fit1,fit2,alpha,ha))
-        return(.paired_polyserial(fit1,fit2,alpha,ha))
-    }
-    if (isTRUE(fit1$.measure == "biserial"))      return(.paired_biserial(fit1,fit2,alpha,ha))
-    if (isTRUE(fit1$.measure == "rank_biserial")) return(.paired_rank_biserial(fit1,fit2,alpha,ha))
-    if (isTRUE(fit1$.measure == "point_biserial"))return(.paired_Zou(fit1,fit2,alpha,ha))
-    if (isTRUE(fit1$.measure == "eta_sq"))        return(.paired_eta2(fit1,fit2,alpha,ha))
-    if (isTRUE(fit1$.measure == "pearson")) {
-        if (is.null(fit1$.h1_A)||is.null(fit2$.h1_A))
-            return(.paired_Zou(fit1,fit2,alpha,ha))
-        return(.paired_pearson(fit1,fit2,alpha,ha))
-    }
-    if (isTRUE(fit1$.measure %in% c("partial_r","semi_partial_r")))
-        return(.paired_partial(fit1,fit2,alpha,ha))
-    if (isTRUE(fit1$.measure == "icc"))       return(.paired_icc(fit1,fit2,alpha,ha))
-    if (isTRUE(fit1$.measure == "ccc"))       return(.paired_ccc(fit1,fit2,alpha,ha))
-    if (isTRUE(fit1$.measure == "blomqvist")) return(.paired_blomqvist(fit1,fit2,alpha,ha))
-    if (isTRUE(fit1$.measure == "dcor")) {
-        if (is.null(fit1$.h1_A)||is.null(fit2$.h1_A))
-            return(.paired_Zou(fit1,fit2,alpha,ha))
-        return(.paired_dcor(fit1,fit2,alpha,ha))
-    }
-    # AUC: reuse rank-biserial DeLong paired (same V-vector structure)
-    if (isTRUE(fit1$.measure == "auc_delong"))
-        return(.paired_rank_biserial(fit1, fit2, alpha, ha))
-    # Harrell's C: custom paired
-    if (isTRUE(fit1$.measure == "harrell_c"))
-        return(.paired_harrell(fit1, fit2, alpha, ha))
-    # Uno's C: sandwich paired
-    if (isTRUE(fit1$.measure == "uno_c"))
-        return(.paired_uno(fit1, fit2, alpha, ha))
+# [0.31.37] The .paired_hawkins() override that stood here was one of eleven
+# cumulative copies, and every one was clobbered by 08_corrInfer_compare.R,
+# which loads last under alphabetical sourcing. Replaced by additive
+# registration: order-independent, and resolved by name at call time.
+.register_paired_hawkins("harrell_c", ".paired_harrell")
+.register_paired_hawkins("uno_c", ".paired_uno")
+.register_paired_hawkins("auc_delong", ".paired_rank_biserial")
 
-    # Session 1.5: 5-component MCC / \u03c4_b
-    N<-fit1$.n; if(N!=fit2$.n) stop("Hawkins paired: n mismatch.",call.=FALSE)
-    phi1<-fit1$.estimate; phi2<-fit2$.estimate
-    G1<-fit1$.G; H1<-fit1$.H; G2<-fit2$.G; H2<-fit2$.H
-    GH1<-sqrt(G1*H1); GH2<-sqrt(G2*H2)
-    proj5<-cbind(h1_A1=fit1$.h1_A,h1_A2=fit2$.h1_A,h1_B1=fit1$.h1_B,h1_B2=fit2$.h1_B,h1_C=fit1$.h1_C)
-    is_tb<-identical(fit1$.measure,"tau_b"); sN<-if(is_tb) 2 else 1
-    deMCC<-phi1-phi2
-    g5<-c(sN/(2*GH1),-sN/(2*GH2),-phi1/(4*H1),phi2/(4*H2),-deMCC/(4*G1))
-    g5z<-g5/(1-deMCC^2); S5<-cov(proj5)
-    SE<-sqrt(4/N*as.vector(t(g5)%*%S5%*%g5)); zSE<-sqrt(4/N*as.vector(t(g5z)%*%S5%*%g5z))
-    za2<-qnorm(1-alpha/2)
-    p<-switch(ha,"two-sided"=2*pnorm(-abs(deMCC)/SE),"greater"=pnorm(deMCC/SE,lower.tail=FALSE),"less"=pnorm(deMCC/SE))
-    zd<-atanh(deMCC)
-    list(estimate=deMCC,se=SE,z_se=zSE,p_value=p,
-         ci_lower=tanh(zd-za2*zSE),ci_upper=tanh(zd+za2*zSE),
-         corr12=NA_real_,method="Hawkins",S5=S5,g5=g5,proj5=proj5)
-}
 
 
 ## == #8  print / tidy extensions ==============================================

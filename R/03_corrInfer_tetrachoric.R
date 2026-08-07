@@ -309,7 +309,7 @@ corr_tetrachoric <- function(data   = NULL,
                               tab    = NULL,
                               n      = NULL,
                               alpha  = 0.05,
-                              method = c("ML","bootstrap"),
+                              method = c("auto","ML","bootstrap"),
                               ha     = c("two-sided","greater","less"),
                               w      = NULL,
                               transform = c("auto","atanh","logit","none"),
@@ -318,6 +318,9 @@ corr_tetrachoric <- function(data   = NULL,
                            alpha_assumptions = 0.05) {
     .check_retired_method(method, "corr_tetrachoric()")
     method <- match.arg(method)
+    # [0.31.31] OPEN-12: "auto" was not even DECLARED, so the default corr() call ERRORED.
+    # tetrachoric declared NO "auto" at all, so the DEFAULT corr() call ERRORED. ML is the analytic default; bootstrap resamples.
+    if (identical(method, "auto")) method <- "ML"
     ha     <- match.arg(ha)
     transform <- match.arg(transform)
 
@@ -466,6 +469,40 @@ corr_tetrachoric <- function(data   = NULL,
 #' @param ha      Alternative hypothesis direction
 #' @param w       Observation weights (Format A only)
 #' @return A \code{corr_fit} object with measure = "yule_q"
+
+#' Resampling SE for a 2x2 association measure
+#'
+#' The data are a multinomial over four cells, so the nonparametric bootstrap
+#' resamples N observations across those cells and recomputes. Used by
+#' corr_yule_q() and corr_yule_y(), whose `Hawkins`/`bootstrap` methods were
+#' declared in match.arg() with no implementation behind them -- `se` was
+#' computed from the delta method regardless of what the caller asked for.
+#' @keywords internal
+.yule_resample <- function(prVec, N, stat_fn, n_boot = 500L, alpha = 0.05) {
+    cnt <- pmax(round(prVec * N), 0)
+    N   <- sum(cnt)
+    if (N < 4L) return(list(SE = NA_real_, ci_lower = NA_real_,
+                            ci_upper = NA_real_, n_boot_valid = 0L))
+    est <- rep(NA_real_, n_boot)
+    for (b in seq_len(n_boot)) {
+        cb <- stats::rmultinom(1, N, cnt / N)[, 1]
+        est[b] <- tryCatch(stat_fn(cb[1], cb[2], cb[3], cb[4]),
+                           error = function(e) NA_real_)
+    }
+    v <- est[is.finite(est)]
+    if (length(v) < 2L) return(list(SE = NA_real_, ci_lower = NA_real_,
+                                    ci_upper = NA_real_, n_boot_valid = length(v)))
+    list(SE = stats::sd(v),
+         ci_lower = unname(stats::quantile(v, alpha/2)),
+         ci_upper = unname(stats::quantile(v, 1 - alpha/2)),
+         n_boot_valid = length(v))
+}
+
+.yule_q_fn <- function(a, b, c, d) { den <- a*d + b*c
+    if (den <= 0) NA_real_ else (a*d - b*c)/den }
+.yule_y_fn <- function(a, b, c, d) { den <- sqrt(a*d) + sqrt(b*c)
+    if (den <= 0) NA_real_ else (sqrt(a*d) - sqrt(b*c))/den }
+
 #' @export
 corr_yule_q <- function(data   = NULL,
                          var1   = NULL,
@@ -474,11 +511,15 @@ corr_yule_q <- function(data   = NULL,
                          n      = NULL,
                          alpha  = 0.05,
                          method = c("auto","delta","Hawkins","bootstrap"),
+                         n_boot = 500L,
                          ha     = c("two-sided","greater","less"),
                          w      = NULL,
                          test_assumptions  = FALSE,
                          alpha_assumptions = 0.05) {
     method <- match.arg(method)
+    # [0.31.27] "auto" was accepted and never resolved: .method came back as
+    # the literal string "auto" (OPEN-12).
+    if (identical(method, "auto")) method <- "delta"
     ha     <- match.arg(ha)
 
     inp  <- .parse_2x2(data, var1, var2, tab, n, w)
@@ -488,6 +529,7 @@ corr_yule_q <- function(data   = NULL,
     sigma <- varMat(inp$prVec)
 
     se <- NA_real_;  z_se <- NA_real_
+    boot_ci <- NULL;  n_boot_valid <- NA_integer_
     ci_lower <- NA_real_;  ci_upper <- NA_real_
     p_value  <- NA_real_
 
@@ -495,6 +537,42 @@ corr_yule_q <- function(data   = NULL,
         V_s <- as.vector(t(dphi) %*% sigma %*% dphi) / inp$N_eff
         se  <- if (V_s > 0) sqrt(V_s) else NA_real_
         z_se <- if (!is.na(se) && abs(Q) < 1) se / (1 - Q^2) else NA_real_
+
+        if (identical(method, "Hawkins")) {
+            # Yule's Q IS Goodman-Kruskal gamma on a 2x2 table -- verified
+            # exactly (0.00e+00 to 1.1e-16 over five random tables), and
+            # asserted at Stage 0 as XM-YULEQ-EQ-GKGAMMA. corr_gk_gamma()
+            # already implements a Hawkins U-statistic SE, so it is delegated
+            # rather than re-derived.
+            #
+            # Until 0.31.27 "Hawkins" was accepted here and silently returned
+            # the DELTA SE -- declared in match.arg() with no branch behind
+            # it, the same defect class as mcc's Tamura stub.
+            cnt <- pmax(round(inp$prVec * inp$N_eff), 0)
+            if (sum(cnt) >= 4L) {
+                xv <- rep(c(1L,1L,2L,2L), times = cnt)
+                yv <- rep(c(1L,2L,1L,2L), times = cnt)
+                hk <- tryCatch(suppressWarnings(
+                          corr_gk_gamma(xv, yv, method = "Hawkins")),
+                          error = function(e) NULL)
+                if (!is.null(hk) && isTRUE(is.finite(hk$.se)) && hk$.se > 0) {
+                    se   <- hk$.se
+                    z_se <- if (abs(Q) < 1) se/(1 - Q^2) else NA_real_
+                }
+            }
+        }
+
+        if (identical(method, "bootstrap")) {
+            rs <- .yule_resample(inp$prVec, inp$N_eff, .yule_q_fn,
+                                 n_boot = n_boot, alpha = alpha)
+            n_boot_valid <- as.integer(rs$n_boot_valid)
+            if (isTRUE(is.finite(rs$SE)) && rs$SE > 0) {
+                se   <- rs$SE
+                z_se <- if (abs(Q) < 1) se/(1 - Q^2) else NA_real_
+                if (all(is.finite(c(rs$ci_lower, rs$ci_upper))))
+                    boot_ci <- c(rs$ci_lower, rs$ci_upper)
+            }
+        }
 
         if (!is.na(z_se) && z_se > 0) {
             za2      <- qnorm(1 - alpha/2)
@@ -515,6 +593,8 @@ corr_yule_q <- function(data   = NULL,
                 "less"      = pnorm(Q/se, lower.tail=TRUE))
         }
     }
+
+    if (!is.null(boot_ci)) { ci_lower <- boot_ci[1];  ci_upper <- boot_ci[2] }
 
     fit <- new_corr_fit(
         .estimate  = Q,
@@ -602,12 +682,24 @@ corr_yule_y <- function(data   = NULL,
                          tab    = NULL,
                          n      = NULL,
                          alpha  = 0.05,
-                         method = c("auto","delta","Hawkins","bootstrap"),
+                         # NO Hawkins: Yule's Y is the coefficient of
+                         # colligation, not a concordance ratio, so a
+                         # U-statistic SE has no natural basis here.
+                         # (Yule's Q IS Goodman-Kruskal gamma on a 2x2 and
+                         # therefore DOES support Hawkins -- Y does not.)
+                         # Declaring a method with no implementation is the
+                         # Tamura-stub defect; it is removed rather than
+                         # left in match.arg().
+                         method = c("auto","delta","bootstrap"),
+                         n_boot = 500L,
                          ha     = c("two-sided","greater","less"),
                          w      = NULL,
                          test_assumptions  = FALSE,
                          alpha_assumptions = 0.05) {
     method <- match.arg(method)
+    # [0.31.27] "auto" was accepted and never resolved: .method came back as
+    # the literal string "auto" (OPEN-12).
+    if (identical(method, "auto")) method <- "delta"
     ha     <- match.arg(ha)
 
     inp  <- .parse_2x2(data, var1, var2, tab, n, w)
@@ -617,6 +709,7 @@ corr_yule_y <- function(data   = NULL,
     sigma <- varMat(inp$prVec)
 
     se <- NA_real_;  z_se <- NA_real_
+    boot_ci <- NULL;  n_boot_valid <- NA_integer_
     ci_lower <- NA_real_;  ci_upper <- NA_real_
     p_value  <- NA_real_
 
@@ -624,6 +717,18 @@ corr_yule_y <- function(data   = NULL,
         V_s <- as.vector(t(dphi) %*% sigma %*% dphi) / inp$N_eff
         se  <- if (V_s > 0) sqrt(V_s) else NA_real_
         z_se <- if (!is.na(se) && abs(Y) < 1) se / (1 - Y^2) else NA_real_
+
+        if (identical(method, "bootstrap")) {
+            rs <- .yule_resample(inp$prVec, inp$N_eff, .yule_y_fn,
+                                 n_boot = n_boot, alpha = alpha)
+            n_boot_valid <- as.integer(rs$n_boot_valid)
+            if (isTRUE(is.finite(rs$SE)) && rs$SE > 0) {
+                se   <- rs$SE
+                z_se <- if (abs(Y) < 1) se/(1 - Y^2) else NA_real_
+                if (all(is.finite(c(rs$ci_lower, rs$ci_upper))))
+                    boot_ci <- c(rs$ci_lower, rs$ci_upper)
+            }
+        }
 
         if (!is.na(z_se) && z_se > 0) {
             za2      <- qnorm(1 - alpha/2)
@@ -644,6 +749,8 @@ corr_yule_y <- function(data   = NULL,
                 "less"      = pnorm(Y/se, lower.tail=TRUE))
         }
     }
+
+    if (!is.null(boot_ci)) { ci_lower <- boot_ci[1];  ci_upper <- boot_ci[2] }
 
     fit <- new_corr_fit(
         .estimate  = Y,

@@ -283,6 +283,13 @@ corr_somers_d <- function(x,
                          alpha_assumptions = 0.05) {
     estimand <- match.arg(estimand)
     method   <- match.arg(method)
+    # [0.31.30] OPEN-12: "auto" was declared in match.arg() and never
+    # resolved, so .method came back as the literal string "auto" and
+    # .se as NA -- the documented default was non-functional. Phase P
+    # could not have found this: .fit_method_guard() forced these
+    # measures to delta, so the harness never called them by default.
+    # delta is the analytic default; Hawkins and bootstrap are alternatives.
+    if (identical(method, "auto")) method <- "delta"
     transform   <- match.arg(transform)
     .check_retired_method(method, "corr_somers()")
     ha       <- match.arg(ha)
@@ -524,6 +531,19 @@ corr_gk_gamma <- function(x,
                          test_assumptions  = FALSE,
                          alpha_assumptions = 0.05) {
     method <- match.arg(method)
+    # [0.31.30] OPEN-12: "auto" was declared and never resolved -- .method came
+    # back as the literal string "auto" and .se as NA, so the documented
+    # default was non-functional. Phase P could not have found this:
+    # .fit_method_guard() forced this measure to delta, so the harness never
+    # called it by default.
+    #
+    # Resolves to Hawkins, NOT delta: gamma has no closed-form SE, and this
+    # function already emits "no closed-form SE for gamma; using Hawkins
+    # U-statistic SE" when delta is requested. Naming Hawkins says what
+    # actually runs rather than routing through a label that is immediately
+    # overridden -- which is also why detect_alias_strata.R reports
+    # delta == Hawkins for this measure.
+    if (identical(method, "auto")) method <- "Hawkins"
     ha     <- match.arg(ha)
 
     # -- Parse inputs ----------------------------------------------------------

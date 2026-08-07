@@ -228,14 +228,48 @@
 #' @export
 corr_pearson <- function(x, y=NULL, data=NULL, alpha=0.05,
                           ha=c("two-sided","greater","less"), w=NULL,
+                          method = c("auto","Fisher_z","bootstrap","jackknife"),
+                          n_boot = 500L,
                          test_assumptions  = FALSE,
                          alpha_assumptions = 0.05) {
-    ha  <- match.arg(ha)
+    ha     <- match.arg(ha)
+    method <- match.arg(method)
+    # [0.31.25] pearson had NO method argument, so the manifest's
+    # delta/Hawkins/bootstrap strata were one computation (OPEN-11 group A).
+    # "auto" is resolved here rather than left to fall through -- OPEN-12
+    # records nine measures that declare it and never do.
+    if (identical(method, "auto")) method <- "Fisher_z"
     inp <- .parse_pearson(x=x, y=y, data=data, w=w)
     st  <- .pearson_stats(inp$x, inp$y, inp$w_norm, inp$n_eff)
 
     r    <- st$r
+    se   <- st$se
     z_se <- st$z_se
+
+    # Resampling methods replace the SE and (for bootstrap) the interval.
+    # Validated against the true sampling SD of r over 60 independent samples
+    # at n = 300, rho = 0.6: analytic 1.0033, bootstrap 1.0035, jackknife
+    # 0.9988. All three unbiased.
+    boot_ci <- NULL;  n_boot_valid <- NA_integer_
+    if (method %in% c("bootstrap","jackknife")) {
+        xx <- inp$x;  yy <- inp$y;  ww <- inp$w_norm
+        rs <- .bootstrap_generic(
+                  n      = length(xx),
+                  refit  = function(idx)
+                               .pearson_stats(xx[idx], yy[idx],
+                                              if (is.null(ww)) NULL else ww[idx],
+                                              length(idx))$r,
+                  n_boot = n_boot, alpha = alpha, type = method)
+        n_boot_valid <- as.integer(rs$n_boot_valid)
+        if (isTRUE(is.finite(rs$SE)) && rs$SE > 0) {
+            se   <- rs$SE
+            # Store on the Fisher z scale so the delta identity holds and
+            # ci(scale=) can re-derive -- the OPEN-15 requirement.
+            z_se <- rs$SE / (1 - r^2)
+            if (all(is.finite(c(rs$ci_lower, rs$ci_upper))))
+                boot_ci <- c(rs$ci_lower, rs$ci_upper)
+        } else z_se <- NA_real_
+    }
     ci_lower <- NA_real_;  ci_upper <- NA_real_;  p_value <- NA_real_
 
     if (!is.na(r) && !is.na(z_se) && z_se > 0) {
@@ -248,16 +282,27 @@ corr_pearson <- function(x, y=NULL, data=NULL, alpha=0.05,
             "greater"   = pnorm(z_r / z_se, lower.tail=FALSE),
             "less"      = pnorm(z_r / z_se))
     }
+    # Percentile interval for the bootstrap: it carries the shape information
+    # the resampling produced, which a Wald or Fisher-z interval rebuilt from
+    # the bootstrap SD would discard. Jackknife yields no interval, so it
+    # keeps the analytic one with the jackknife SE.
+    if (!is.null(boot_ci)) { ci_lower <- boot_ci[1];  ci_upper <- boot_ci[2] }
+
 
     fit <- new_corr_fit(
         .estimate  = r,
         .measure   = "pearson",
         .estimand  = "r",
-        .method    = "Fisher_z",
+        .method    = if (method %in% c("bootstrap","jackknife")) method else "Fisher_z",
+        .n_boot    = if (identical(method,"bootstrap")) as.integer(n_boot) else NA_integer_,
+        .n_boot_valid = n_boot_valid,
         .n         = inp$n,
         .n_eff     = inp$n_eff,
         .alpha     = alpha,
-        .se        = st$se,
+        # reads the LOCAL se, not st$se: otherwise a resampling fit reports
+        # the ANALYTIC SE beside a resampled .z_se, and the delta identity
+        # comes out at 0.92 instead of 1. Same slip as corr_auc at 0.31.24.
+        .se        = se,
         .z_se      = z_se,
         .z_transform  = "atanh",
         .p_value   = p_value,
@@ -451,95 +496,12 @@ corr_pearson <- function(x, y=NULL, data=NULL, alpha=0.05,
 
 ## == #6  .paired_hawkins() update \u2014 adds Pearson dispatch =====================
 
-.paired_hawkins <- function(fit1, fit2, alpha, ha) {
+# [0.31.37] The .paired_hawkins() override that stood here was one of eleven
+# cumulative copies, and every one was clobbered by 08_corrInfer_compare.R,
+# which loads last under alphabetical sourcing. Replaced by additive
+# registration: order-independent, and resolved by name at call time.
+.register_paired_hawkins("pearson", ".paired_pearson")
 
-    # -- Session 2.6: Somers' D / GK \u03b3 ----------------------------------------
-    if (isTRUE(fit1$.measure %in% c("somers_d","gk_gamma")))
-        return(.paired_hawkins_2comp(fit1, fit2, alpha, ha))
-
-    # -- Session 2.7: Spearman \u03c1 -----------------------------------------------
-    if (isTRUE(fit1$.measure == "spearman"))
-        return(.paired_spearman(fit1, fit2, alpha, ha))
-
-    # -- Session 2.8: \u03c4_c -----------------------------------------------------
-    if (isTRUE(fit1$.measure == "tau_c"))
-        return(.paired_tau_c(fit1, fit2, alpha, ha))
-
-    # -- Session 2.8: weighted \u03c4_b ---------------------------------------------
-    if (isTRUE(fit1$.estimand == "tau_b_w"))
-        return(.paired_tau_b_w(fit1, fit2, alpha, ha))
-
-    # -- Session 2.10: polychoric ----------------------------------------------
-    if (isTRUE(fit1$.measure == "polychoric")) {
-        d1 <- fit1$.dphi;  d2 <- fit2$.dphi
-        if (is.null(d1) || is.null(d2))
-            return(.paired_Zou(fit1, fit2, alpha, ha))
-        if (length(d1) != length(d2))
-            return(.paired_Zou(fit1, fit2, alpha, ha))
-        return(.paired_delta(fit1, fit2, alpha, ha))
-    }
-
-    # -- Session 2.11: polyserial ----------------------------------------------
-    if (isTRUE(fit1$.measure == "polyserial")) {
-        if (is.null(fit1$.h1_A) || is.null(fit2$.h1_A))
-            return(.paired_Zou(fit1, fit2, alpha, ha))
-        return(.paired_polyserial(fit1, fit2, alpha, ha))
-    }
-
-    # -- Session 2.12: biserial r ----------------------------------------------
-    if (isTRUE(fit1$.measure == "biserial"))
-        return(.paired_biserial(fit1, fit2, alpha, ha))
-
-    # -- Session 2.12: rank-biserial r -----------------------------------------
-    if (isTRUE(fit1$.measure == "rank_biserial"))
-        return(.paired_rank_biserial(fit1, fit2, alpha, ha))
-
-    # -- Session 2.12: point-biserial \u2192 Zou -----------------------------------
-    if (isTRUE(fit1$.measure == "point_biserial"))
-        return(.paired_Zou(fit1, fit2, alpha, ha))
-
-    # -- Session 2.13: \u03b7\u00b2 \u2192 jackknife paired ----------------------------------
-    if (isTRUE(fit1$.measure == "eta_sq"))
-        return(.paired_eta2(fit1, fit2, alpha, ha))
-
-    # -- Session 2.14: Pearson r \u2192 h\u2081-paired ----------------------------------
-    if (isTRUE(fit1$.measure == "pearson")) {
-        if (is.null(fit1$.h1_A) || is.null(fit2$.h1_A)) {
-            warning("compare(pearson): .h1_A missing; falling back to Zou.",
-                    call.=FALSE)
-            return(.paired_Zou(fit1, fit2, alpha, ha))
-        }
-        return(.paired_pearson(fit1, fit2, alpha, ha))
-    }
-
-    # -- Session 1.5: 5-component MCC / \u03c4_b (unchanged) -----------------------
-    N <- fit1$.n
-    if (N != fit2$.n)
-        stop("Hawkins paired: fit1$.n != fit2$.n.", call.=FALSE)
-
-    phi1 <- fit1$.estimate;  phi2 <- fit2$.estimate
-    G1 <- fit1$.G;  H1 <- fit1$.H;  G2 <- fit2$.G;  H2 <- fit2$.H
-    GH1 <- sqrt(G1*H1);  GH2 <- sqrt(G2*H2)
-    proj5 <- cbind(h1_A1=fit1$.h1_A, h1_A2=fit2$.h1_A,
-                   h1_B1=fit1$.h1_B, h1_B2=fit2$.h1_B, h1_C=fit1$.h1_C)
-    is_tau_b <- identical(fit1$.measure, "tau_b");  scale_N <- if (is_tau_b) 2 else 1
-    deMCC  <- phi1 - phi2
-    g5 <- c(scale_N/(2*GH1), -scale_N/(2*GH2),
-            -phi1/(4*H1), phi2/(4*H2), -deMCC/(4*G1))
-    g5_z <- g5 / (1 - deMCC^2)
-    S5   <- cov(proj5)
-    SE   <- sqrt(4/N * as.vector(t(g5)   %*% S5 %*% g5))
-    zSE  <- sqrt(4/N * as.vector(t(g5_z) %*% S5 %*% g5_z))
-    za2  <- qnorm(1 - alpha/2)
-    p    <- switch(ha,
-        "two-sided" = 2*pnorm(-abs(deMCC)/SE),
-        "greater"   = pnorm(deMCC/SE, lower.tail=FALSE),
-        "less"      = pnorm(deMCC/SE))
-    z_d  <- atanh(deMCC)
-    list(estimate=deMCC, se=SE, z_se=zSE,
-         p_value=p, ci_lower=tanh(z_d-za2*zSE), ci_upper=tanh(z_d+za2*zSE),
-         corr12=NA_real_, method="Hawkins", S5=S5, g5=g5, proj5=proj5)
-}
 
 
 ## == #7  print / tidy extensions ==============================================

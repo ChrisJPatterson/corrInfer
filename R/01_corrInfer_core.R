@@ -139,6 +139,181 @@
 #'
 #' @param p Numeric probability vector (sums to 1)
 #' @return Symmetric matrix of dimension length(p) \u00d7 length(p)
+#' Generic resampling SE for measures with a single analytic method
+#'
+#' Ten measures (`pearson`, `ccc`, `blomqvist`, `partial_r`, `semi_partial_r`,
+#' `point_biserial`, `biserial`, `rank_biserial`, `polyserial`, `eta_sq`) plus
+#' `yule_q`/`yule_y` had exactly one SE method and no `method` argument at all.
+#' The simulation manifest nonetheless enumerated `delta`/`Hawkins`/`bootstrap`
+#' strata for them, all of which were one computation (OPEN-11).
+#'
+#' A second, independent SE is worth more than a tidier manifest. It is what
+#' caught the survival variance defect: a resampling estimate shares none of an
+#' influence function's algebra, so agreement is real evidence and disagreement
+#' localises the fault. That check did not exist for any measure in this group.
+#'
+#' @param n        number of observations (rows) to resample
+#' @param refit    function(idx) returning a single numeric estimate for the
+#'                 resampled subset, or NA if that resample is degenerate
+#' @param n_boot   replicates (bootstrap) -- ignored when type = "jackknife"
+#' @param alpha    for the percentile interval
+#' @param type     "bootstrap" (resample with replacement) or "jackknife"
+#'                 (delete-one). Jackknife is deterministic and cheap at
+#'                 O(n) refits, which matters for measures whose estimator is
+#'                 itself O(n^2); bootstrap gives a percentile interval, which
+#'                 jackknife does not.
+#'
+#' @return list(SE, ci_lower, ci_upper, n_boot_valid)
+
+# ── paired-Hawkins dispatch registry ──────────────────────────────────────
+#
+# WHY A REGISTRY. `.paired_hawkins()` was previously REDEFINED by each measure
+# file, each copy carrying the accumulated branches plus its own, on the
+# assumption that the last definition would win. R sources files
+# alphabetically and there is no Collate: field, so
+# `08_corrInfer_compare.R` loads AFTER every measure file and its base
+# definition clobbered all of them.
+#
+# Measured on the installed package: the active `.paired_hawkins()` was 37
+# lines carrying branches for somers_d, gk_gamma, spearman and tau_c only.
+# Handlers for pearson, ccc, biserial, rank_biserial, blomqvist, polychoric,
+# polyserial, eta_sq, partial_r, icc, dcor, auc_delong, harrell_c and uno_c
+# were all present in the sources and NONE was reachable. The symptom was
+# `compare(design = "paired", method = "Hawkins")` raising "non-conformable
+# arguments" for those measures -- a whole file of code silently not running,
+# with nothing failing at build time.
+#
+# Registration is ADDITIVE, so load order cannot drop a handler. Handlers are
+# stored BY NAME and resolved at call time, so a file may register before the
+# function it names is defined.
+.PAIRED_HAWKINS_REG <- new.env(parent = emptyenv())
+
+#' Register a paired-Hawkins handler for a measure
+#' @param measure  measure name as it appears in `fit$.measure`
+#' @param fn_name  handler function name, resolved at call time
+#' @keywords internal
+.register_paired_hawkins <- function(measure, fn_name) {
+    for (m in measure) assign(m, fn_name, envir = .PAIRED_HAWKINS_REG)
+    invisible(TRUE)
+}
+
+#' Look up a registered handler, or NULL
+#' @keywords internal
+.paired_hawkins_handler <- function(measure) {
+    if (is.null(measure) || is.na(measure)) return(NULL)
+    if (!exists(measure, envir = .PAIRED_HAWKINS_REG, inherits = FALSE)) return(NULL)
+    nm <- get(measure, envir = .PAIRED_HAWKINS_REG, inherits = FALSE)
+    f  <- tryCatch(get(nm, mode = "function"), error = function(e) NULL)
+    if (is.null(f))
+        warning(sprintf("paired-Hawkins handler '%s' registered for '%s' but not found",
+                        nm, measure), call. = FALSE)
+    f
+}
+
+#' Which measures have a registered handler (for Stage 0)
+#' @keywords internal
+.paired_hawkins_registered <- function() sort(ls(.PAIRED_HAWKINS_REG))
+
+#' @keywords internal
+.bootstrap_generic <- function(n, refit, n_boot = 500L, alpha = 0.05,
+                               type = c("bootstrap", "jackknife", "bca"),
+                               theta_hat = NULL) {
+    type <- match.arg(type)
+
+    # ── BCa: bias-corrected and accelerated percentile interval ─────────────
+    # Needed where the sampling distribution is skewed and/or the analytic SE
+    # is unreliable. It uses the bootstrap DISTRIBUTION's quantiles and never
+    # touches the SE, which matters for dcor at independence: there the
+    # jackknife SE is SMALLEST exactly where the estimate is most negative
+    # (most-negative tercile |est|/se = 2.06 against 0.27 in the middle), so a
+    # Wald interval is narrowest precisely where it must reach back to zero.
+    #
+    #   z0 = qnorm( proportion of bootstrap replicates below theta_hat )
+    #        -- corrects a median/mean offset
+    #   a  = sum(u^3) / (6 * sum(u^2)^{3/2}), u from JACKKNIFE values
+    #        -- corrects skew, and corrects the SE varying with the parameter
+    #
+    # Efron & Tibshirani (1993) ch. 14. Costs one bootstrap pass AND one
+    # jackknife pass (n refits), so it is O(n) more expensive than percentile.
+    if (type == "bca") {
+        if (is.null(theta_hat)) theta_hat <- tryCatch(as.numeric(refit(seq_len(n)))[1],
+                                                      error = function(e) NA_real_)
+        bs <- .bootstrap_generic(n, refit, n_boot = n_boot, alpha = alpha,
+                                 type = "bootstrap")
+        jk <- rep(NA_real_, n)
+        for (i in seq_len(n))
+            jk[i] <- tryCatch(as.numeric(refit(seq_len(n)[-i]))[1],
+                              error = function(e) NA_real_)
+        jk <- jk[is.finite(jk)]
+        if (!isTRUE(is.finite(theta_hat)) || length(jk) < 3L ||
+            !isTRUE(is.finite(bs$SE)))
+            return(bs)                       # fall back to percentile
+
+        est <- attr(bs, "replicates")
+        if (is.null(est)) return(bs)
+        prop <- mean(est < theta_hat)
+        if (prop <= 0 || prop >= 1) return(bs)
+        z0 <- stats::qnorm(prop)
+        u  <- mean(jk) - jk
+        d2 <- sum(u^2)
+        a  <- if (d2 > 0) sum(u^3) / (6 * d2^(3/2)) else 0
+        zl <- stats::qnorm(alpha/2);  zu <- stats::qnorm(1 - alpha/2)
+        adj <- function(z) {
+            den <- 1 - a*(z0 + z)
+            if (!isTRUE(is.finite(den)) || den == 0) return(NA_real_)
+            stats::pnorm(z0 + (z0 + z)/den)
+        }
+        a1 <- adj(zl);  a2 <- adj(zu)
+        if (!isTRUE(is.finite(a1)) || !isTRUE(is.finite(a2)) || a1 >= a2)
+            return(bs)
+        return(list(SE           = bs$SE,
+                    ci_lower     = unname(stats::quantile(est, a1)),
+                    ci_upper     = unname(stats::quantile(est, a2)),
+                    n_boot_valid = bs$n_boot_valid,
+                    z0 = z0, a = a))
+    }
+
+    if (type == "jackknife") {
+        # Delete-one. Uses no distributional assumption and no U-statistic
+        # algebra, so agreement with an analytic SE tests the derivation
+        # rather than re-testing one assumption twice -- which is exactly how
+        # the 0.31.22 survival variance fix was validated.
+        v <- rep(NA_real_, n)
+        for (i in seq_len(n))
+            v[i] <- tryCatch(as.numeric(refit(seq_len(n)[-i]))[1],
+                             error = function(e) NA_real_)
+        ok <- v[is.finite(v)]
+        if (length(ok) < 2L)
+            return(list(SE = NA_real_, ci_lower = NA_real_,
+                        ci_upper = NA_real_, n_boot_valid = length(ok)))
+        m  <- length(ok)
+        se <- sqrt((m - 1)/m * sum((ok - mean(ok))^2))
+        return(list(SE = se, ci_lower = NA_real_, ci_upper = NA_real_,
+                    n_boot_valid = m))
+    }
+
+    # NOT replicate(): it builds an anonymous function(...) whose `...`
+    # shadows any enclosing one, a trap already hit once in this package.
+    est <- rep(NA_real_, n_boot)
+    for (b in seq_len(n_boot)) {
+        idx <- sample.int(n, n, replace = TRUE)
+        est[b] <- tryCatch(as.numeric(refit(idx))[1],
+                           error = function(e) NA_real_)
+    }
+    v <- est[is.finite(est)]
+    if (length(v) < 2L)
+        return(list(SE = NA_real_, ci_lower = NA_real_,
+                    ci_upper = NA_real_, n_boot_valid = length(v)))
+    out <- list(SE           = stats::sd(v),
+                ci_lower     = unname(stats::quantile(v, alpha/2)),
+                ci_upper     = unname(stats::quantile(v, 1 - alpha/2)),
+                n_boot_valid = length(v))
+    # replicates attached so the BCa branch can reuse them rather than
+    # resampling twice
+    attr(out, "replicates") <- v
+    out
+}
+
 #' @export
 varMat <- function(p) {
     mat        <- -outer(p, p)

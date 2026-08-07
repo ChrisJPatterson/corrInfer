@@ -411,6 +411,8 @@
 corr_eta <- function(y, grp, data=NULL, alpha=0.05,
                       estimand=c("eta_sq","eta"),
                       SS_other=0, w=NULL,
+                      method = c("auto","NCP_inversion","bootstrap","jackknife"),
+                      n_boot = 500L,
                          test_assumptions  = FALSE,
                          alpha_assumptions = 0.05) {
     estimand <- match.arg(estimand)
@@ -426,6 +428,10 @@ corr_eta <- function(y, grp, data=NULL, alpha=0.05,
 
     # Primary estimate
     est <- if (estimand == "eta_sq") eta2 else eta
+
+    method <- match.arg(method)
+    # [0.31.27] OPEN-11 group A: no method argument existed.
+    if (identical(method, "auto")) method <- "NCP_inversion"
 
     # NCP-inversion CI on \u03b7\u00b2 scale
     ci_eta2 <- .eta2_ci(F_obs, df_b, df_w, inp$n, alpha)
@@ -445,6 +451,36 @@ corr_eta <- function(y, grp, data=NULL, alpha=0.05,
                    se_eta2 / (2 * eta)    # delta method: SE(\u03b7) = SE(\u03b7\u00b2) / (2\u03b7)
                else NA_real_
 
+    # Resampling replaces se_out and, for bootstrap, the interval.
+    # NOTE the analytic path deliberately carries .z_se = NA: its CI comes
+    # from noncentral-F inversion and is asymmetric, so no single transformed
+    # SE describes it. A RESAMPLED fit does have a symmetric SE, so it can
+    # populate .z_se on the declared logit scale and satisfy the delta
+    # identity -- which the analytic fit cannot and is not asserted to.
+    z_se_out <- NA_real_
+    boot_ci  <- NULL;  n_boot_valid <- NA_integer_
+    if (method %in% c("bootstrap","jackknife")) {
+        rs <- .bootstrap_generic(
+                  n = inp$n,
+                  refit = function(idx) {
+                      a2 <- .eta_anova(inp$y[idx], inp$grp_int[idx], inp$K,
+                                       if (is.null(inp$w_norm)) NULL else inp$w_norm[idx],
+                                       inp$SS_other)
+                      if (estimand == "eta_sq") a2$eta2 else a2$eta
+                  },
+                  n_boot = n_boot, alpha = alpha, type = method)
+        n_boot_valid <- as.integer(rs$n_boot_valid)
+        if (isTRUE(is.finite(rs$SE)) && rs$SE > 0) {
+            se_out   <- rs$SE
+            z_se_out <- if (!is.na(est) && est > 0 && est < 1)
+                            se_out / (est * (1 - est)) else NA_real_
+            if (all(is.finite(c(rs$ci_lower, rs$ci_upper)))) {
+                boot_ci <- c(rs$ci_lower, rs$ci_upper)
+                ci_lo <- boot_ci[1];  ci_hi <- boot_ci[2]
+            }
+        }
+    }
+
     # p-value from F test (two-sided not meaningful for \u03b7\u00b2; always upper-tail)
     p_value <- av$p_value
 
@@ -452,13 +488,15 @@ corr_eta <- function(y, grp, data=NULL, alpha=0.05,
         .estimate  = est,
         .measure   = "eta_sq",
         .estimand  = estimand,
-        .method    = "NCP_inversion",
+        .method    = if (method %in% c("bootstrap","jackknife")) method else "NCP_inversion",
+        .n_boot    = if (identical(method,"bootstrap")) as.integer(n_boot) else NA_integer_,
+        .n_boot_valid = n_boot_valid,
         .n         = inp$n,
         .n_eff     = inp$n_eff,
         .alpha     = alpha,
         .se        = se_out,
-        .z_se      = NA_real_,
-        .z_transform  = "logit",   # asymmetric CI: no z_se
+        .z_se      = z_se_out,   # NA for NCP_inversion (asymmetric CI), set when resampled
+        .z_transform  = "logit",
         .p_value   = p_value,
         .ci_lower  = ci_lo,
         .ci_upper  = ci_hi,
@@ -642,85 +680,12 @@ corr_eta <- function(y, grp, data=NULL, alpha=0.05,
 
 ## == #8  .paired_hawkins() update \u2014 adds \u03b7\u00b2 dispatch ============================
 
-.paired_hawkins <- function(fit1, fit2, alpha, ha) {
+# [0.31.37] The .paired_hawkins() override that stood here was one of eleven
+# cumulative copies, and every one was clobbered by 08_corrInfer_compare.R,
+# which loads last under alphabetical sourcing. Replaced by additive
+# registration: order-independent, and resolved by name at call time.
+.register_paired_hawkins("eta_sq", ".paired_eta2")
 
-    # -- Session 2.6: Somers' D / GK \u03b3 ----------------------------------------
-    if (isTRUE(fit1$.measure %in% c("somers_d","gk_gamma")))
-        return(.paired_hawkins_2comp(fit1, fit2, alpha, ha))
-
-    # -- Session 2.7: Spearman \u03c1 -----------------------------------------------
-    if (isTRUE(fit1$.measure == "spearman"))
-        return(.paired_spearman(fit1, fit2, alpha, ha))
-
-    # -- Session 2.8: \u03c4_c -----------------------------------------------------
-    if (isTRUE(fit1$.measure == "tau_c"))
-        return(.paired_tau_c(fit1, fit2, alpha, ha))
-
-    # -- Session 2.8: weighted \u03c4_b ---------------------------------------------
-    if (isTRUE(fit1$.estimand == "tau_b_w"))
-        return(.paired_tau_b_w(fit1, fit2, alpha, ha))
-
-    # -- Session 2.10: polychoric ----------------------------------------------
-    if (isTRUE(fit1$.measure == "polychoric")) {
-        d1 <- fit1$.dphi;  d2 <- fit2$.dphi
-        if (is.null(d1) || is.null(d2))
-            return(.paired_Zou(fit1, fit2, alpha, ha))
-        if (length(d1) != length(d2))
-            return(.paired_Zou(fit1, fit2, alpha, ha))
-        return(.paired_delta(fit1, fit2, alpha, ha))
-    }
-
-    # -- Session 2.11: polyserial ----------------------------------------------
-    if (isTRUE(fit1$.measure == "polyserial")) {
-        if (is.null(fit1$.h1_A) || is.null(fit2$.h1_A))
-            return(.paired_Zou(fit1, fit2, alpha, ha))
-        return(.paired_polyserial(fit1, fit2, alpha, ha))
-    }
-
-    # -- Session 2.12: biserial r ----------------------------------------------
-    if (isTRUE(fit1$.measure == "biserial"))
-        return(.paired_biserial(fit1, fit2, alpha, ha))
-
-    # -- Session 2.12: rank-biserial r -----------------------------------------
-    if (isTRUE(fit1$.measure == "rank_biserial"))
-        return(.paired_rank_biserial(fit1, fit2, alpha, ha))
-
-    # -- Session 2.12: point-biserial \u2192 Zou -----------------------------------
-    if (isTRUE(fit1$.measure == "point_biserial"))
-        return(.paired_Zou(fit1, fit2, alpha, ha))
-
-    # -- Session 2.13: \u03b7\u00b2 \u2192 jackknife paired ----------------------------------
-    if (isTRUE(fit1$.measure == "eta_sq"))
-        return(.paired_eta2(fit1, fit2, alpha, ha))
-
-    # -- Session 1.5: 5-component MCC / \u03c4_b (unchanged) -----------------------
-    N <- fit1$.n
-    if (N != fit2$.n)
-        stop("Hawkins paired: fit1$.n != fit2$.n.", call.=FALSE)
-
-    phi1 <- fit1$.estimate;  phi2 <- fit2$.estimate
-    G1 <- fit1$.G;  H1 <- fit1$.H;  G2 <- fit2$.G;  H2 <- fit2$.H
-    GH1 <- sqrt(G1*H1);  GH2 <- sqrt(G2*H2)
-    proj5 <- cbind(h1_A1=fit1$.h1_A, h1_A2=fit2$.h1_A,
-                   h1_B1=fit1$.h1_B, h1_B2=fit2$.h1_B, h1_C=fit1$.h1_C)
-    is_tau_b <- identical(fit1$.measure, "tau_b");  scale_N <- if (is_tau_b) 2 else 1
-    deMCC    <- phi1 - phi2
-    g5 <- c(scale_N/(2*GH1), -scale_N/(2*GH2),
-            -phi1/(4*H1), phi2/(4*H2), -deMCC/(4*G1))
-    g5_z <- g5 / (1 - deMCC^2)
-    S5   <- cov(proj5)
-    SE   <- sqrt(4/N * as.vector(t(g5)   %*% S5 %*% g5))
-    zSE  <- sqrt(4/N * as.vector(t(g5_z) %*% S5 %*% g5_z))
-    za2  <- qnorm(1 - alpha/2)
-    p    <- switch(ha,
-        "two-sided" = 2*pnorm(-abs(deMCC)/SE),
-        "greater"   = pnorm(deMCC/SE, lower.tail=FALSE),
-        "less"      = pnorm(deMCC/SE))
-    z_d  <- atanh(deMCC)
-    list(estimate=deMCC, se=SE, z_se=zSE,
-         p_value=p, ci_lower=tanh(z_d-za2*zSE), ci_upper=tanh(z_d+za2*zSE),
-         corr12=NA_real_, method="Hawkins", S5=S5, g5=g5, proj5=proj5)
-}
 
 
 ## == #9  print / tidy extensions ==============================================

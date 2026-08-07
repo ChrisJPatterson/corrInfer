@@ -241,14 +241,39 @@
 #' @export
 corr_partial <- function(x, y, z, data=NULL, alpha=0.05,
                           ha=c("two-sided","greater","less"), w=NULL,
+                          method = c("auto","Fisher_z_partial","bootstrap","jackknife"),
+                          n_boot = 500L,
                          test_assumptions  = FALSE,
                          alpha_assumptions = 0.05) {
-    ha  <- match.arg(ha)
+    ha     <- match.arg(ha)
+    method <- match.arg(method)
+    # [0.31.26] OPEN-11 group A: no method argument existed, so the manifest's
+    # delta/Hawkins/bootstrap strata were one computation.
+    if (identical(method, "auto")) method <- "Fisher_z_partial"
     inp <- .parse_partial(x=x, y=y, z=z, data=data, w=w)
     st  <- .partial_r_stats(inp$x, inp$y, inp$Z_mat, inp$n, inp$p)
 
     r    <- st$r
+    se   <- st$se
     z_se <- st$z_se
+
+    boot_ci <- NULL;  n_boot_valid <- NA_integer_
+    if (method %in% c("bootstrap","jackknife")) {
+        rs <- .bootstrap_generic(
+                  n = inp$n,
+                  refit = function(idx)
+                      .partial_r_stats(inp$x[idx], inp$y[idx],
+                                       inp$Z_mat[idx, , drop = FALSE],
+                                       length(idx), inp$p)$r,
+                  n_boot = n_boot, alpha = alpha, type = method)
+        n_boot_valid <- as.integer(rs$n_boot_valid)
+        if (isTRUE(is.finite(rs$SE)) && rs$SE > 0) {
+            se   <- rs$SE
+            z_se <- if (abs(r) < 1) se/(1 - r^2) else NA_real_
+            if (all(is.finite(c(rs$ci_lower, rs$ci_upper))))
+                boot_ci <- c(rs$ci_lower, rs$ci_upper)
+        } else z_se <- NA_real_
+    }
     ci_lower <- NA_real_;  ci_upper <- NA_real_;  p_value <- NA_real_
 
     if (!is.na(r) && !is.na(z_se) && z_se > 0) {
@@ -261,16 +286,21 @@ corr_partial <- function(x, y, z, data=NULL, alpha=0.05,
             "greater"   = pnorm(z_r / z_se, lower.tail=FALSE),
             "less"      = pnorm(z_r / z_se))
     }
+    if (!is.null(boot_ci)) { ci_lower <- boot_ci[1];  ci_upper <- boot_ci[2] }
+
 
     fit <- new_corr_fit(
         .estimate  = r,
         .measure   = "partial_r",
         .estimand  = "partial_r",
-        .method    = "Fisher_z_partial",
+        .method    = if (method %in% c("bootstrap","jackknife")) method else "Fisher_z_partial",
+        .n_boot    = if (identical(method,"bootstrap")) as.integer(n_boot) else NA_integer_,
+        .n_boot_valid = n_boot_valid,
         .n         = inp$n,
         .n_eff     = as.numeric(inp$n),
         .alpha     = alpha,
-        .se        = st$se,
+        # local se, not st$se -- see SE-ID-PEARSON-BOOT
+        .se        = se,
         .z_se      = z_se,
         .z_transform  = "atanh",
         .p_value   = p_value,
@@ -335,10 +365,14 @@ corr_partial <- function(x, y, z, data=NULL, alpha=0.05,
 corr_semi_partial <- function(x, y, z, data=NULL,
                                which=c("x","y"), alpha=0.05,
                                ha=c("two-sided","greater","less"), w=NULL,
+                               method = c("auto","Fisher_z_semi_partial","bootstrap","jackknife"),
+                               n_boot = 500L,
                          test_assumptions  = FALSE,
                          alpha_assumptions = 0.05) {
-    which <- match.arg(which)
-    ha    <- match.arg(ha)
+    which  <- match.arg(which)
+    ha     <- match.arg(ha)
+    method <- match.arg(method)
+    if (identical(method, "auto")) method <- "Fisher_z_semi_partial"
     inp   <- .parse_partial(x=x, y=y, z=z, data=data, w=w)
 
     n     <- inp$n;  p <- inp$p
@@ -362,6 +396,25 @@ corr_semi_partial <- function(x, y, z, data=NULL,
     z_se  <- if (df > 1L) 1 / sqrt(df - 1L) else NA_real_
     se    <- if (!is.na(z_se) && !is.na(r)) z_se * (1 - r^2) else NA_real_
 
+    boot_ci <- NULL;  n_boot_valid <- NA_integer_
+    if (method %in% c("bootstrap","jackknife")) {
+        .sp_refit <- function(idx) {
+            er <- .residualize(if (which == "x") xv[idx] else yv[idx],
+                               inp$Z_mat[idx, , drop = FALSE])
+            vr <- if (which == "x") yv[idx] else xv[idx]
+            stats::cor(er, vr)
+        }
+        rs <- .bootstrap_generic(n = n, refit = .sp_refit,
+                                 n_boot = n_boot, alpha = alpha, type = method)
+        n_boot_valid <- as.integer(rs$n_boot_valid)
+        if (isTRUE(is.finite(rs$SE)) && rs$SE > 0) {
+            se   <- rs$SE
+            z_se <- if (abs(r) < 1) se/(1 - r^2) else NA_real_
+            if (all(is.finite(c(rs$ci_lower, rs$ci_upper))))
+                boot_ci <- c(rs$ci_lower, rs$ci_upper)
+        } else z_se <- NA_real_
+    }
+
     # h\u2081 on mixed pair: standardised residual \u00d7 standardised raw
     z_res <- (e_res - mean(e_res)) / sd(e_res)
     z_raw <- (v_raw - mean(v_raw)) / sd(v_raw)
@@ -378,12 +431,16 @@ corr_semi_partial <- function(x, y, z, data=NULL,
             "greater"   = pnorm(z_r / z_se, lower.tail=FALSE),
             "less"      = pnorm(z_r / z_se))
     }
+    if (!is.null(boot_ci)) { ci_lower <- boot_ci[1];  ci_upper <- boot_ci[2] }
+
 
     fit <- new_corr_fit(
         .estimate  = r,
         .measure   = "semi_partial_r",
         .estimand  = estimand_lbl,
-        .method    = "Fisher_z_semi_partial",
+        .method    = if (method %in% c("bootstrap","jackknife")) method else "Fisher_z_semi_partial",
+        .n_boot    = if (identical(method,"bootstrap")) as.integer(n_boot) else NA_integer_,
+        .n_boot_valid = n_boot_valid,
         .n         = n,
         .n_eff     = as.numeric(n),
         .alpha     = alpha,
@@ -478,96 +535,12 @@ corr_semi_partial <- function(x, y, z, data=NULL,
 
 ## == #7  .paired_hawkins() \u2014 adds partial + semi-partial dispatches ============
 
-.paired_hawkins <- function(fit1, fit2, alpha, ha) {
+# [0.31.37] The .paired_hawkins() override that stood here was one of eleven
+# cumulative copies, and every one was clobbered by 08_corrInfer_compare.R,
+# which loads last under alphabetical sourcing. Replaced by additive
+# registration: order-independent, and resolved by name at call time.
+.register_paired_hawkins(c("partial_r","semi_partial_r"), ".paired_partial")
 
-    # -- Session 2.6: Somers' D / GK \u03b3 ----------------------------------------
-    if (isTRUE(fit1$.measure %in% c("somers_d","gk_gamma")))
-        return(.paired_hawkins_2comp(fit1, fit2, alpha, ha))
-
-    # -- Session 2.7: Spearman \u03c1 -----------------------------------------------
-    if (isTRUE(fit1$.measure == "spearman"))
-        return(.paired_spearman(fit1, fit2, alpha, ha))
-
-    # -- Session 2.8: \u03c4_c -----------------------------------------------------
-    if (isTRUE(fit1$.measure == "tau_c"))
-        return(.paired_tau_c(fit1, fit2, alpha, ha))
-
-    # -- Session 2.8: weighted \u03c4_b ---------------------------------------------
-    if (isTRUE(fit1$.estimand == "tau_b_w"))
-        return(.paired_tau_b_w(fit1, fit2, alpha, ha))
-
-    # -- Session 2.10: polychoric ----------------------------------------------
-    if (isTRUE(fit1$.measure == "polychoric")) {
-        d1 <- fit1$.dphi;  d2 <- fit2$.dphi
-        if (is.null(d1) || is.null(d2))
-            return(.paired_Zou(fit1, fit2, alpha, ha))
-        if (length(d1) != length(d2))
-            return(.paired_Zou(fit1, fit2, alpha, ha))
-        return(.paired_delta(fit1, fit2, alpha, ha))
-    }
-
-    # -- Session 2.11: polyserial ----------------------------------------------
-    if (isTRUE(fit1$.measure == "polyserial")) {
-        if (is.null(fit1$.h1_A) || is.null(fit2$.h1_A))
-            return(.paired_Zou(fit1, fit2, alpha, ha))
-        return(.paired_polyserial(fit1, fit2, alpha, ha))
-    }
-
-    # -- Session 2.12: biserial r ----------------------------------------------
-    if (isTRUE(fit1$.measure == "biserial"))
-        return(.paired_biserial(fit1, fit2, alpha, ha))
-
-    # -- Session 2.12: rank-biserial r -----------------------------------------
-    if (isTRUE(fit1$.measure == "rank_biserial"))
-        return(.paired_rank_biserial(fit1, fit2, alpha, ha))
-
-    # -- Session 2.12: point-biserial \u2192 Zou -----------------------------------
-    if (isTRUE(fit1$.measure == "point_biserial"))
-        return(.paired_Zou(fit1, fit2, alpha, ha))
-
-    # -- Session 2.13: \u03b7\u00b2 -----------------------------------------------------
-    if (isTRUE(fit1$.measure == "eta_sq"))
-        return(.paired_eta2(fit1, fit2, alpha, ha))
-
-    # -- Session 2.14: Pearson r -----------------------------------------------
-    if (isTRUE(fit1$.measure == "pearson")) {
-        if (is.null(fit1$.h1_A) || is.null(fit2$.h1_A))
-            return(.paired_Zou(fit1, fit2, alpha, ha))
-        return(.paired_pearson(fit1, fit2, alpha, ha))
-    }
-
-    # -- Session 2.15: partial r + semi-partial r ------------------------------
-    if (isTRUE(fit1$.measure %in% c("partial_r","semi_partial_r")))
-        return(.paired_partial(fit1, fit2, alpha, ha))
-
-    # -- Session 1.5: 5-component MCC / \u03c4_b (unchanged) -----------------------
-    N <- fit1$.n
-    if (N != fit2$.n)
-        stop("Hawkins paired: fit1$.n != fit2$.n.", call.=FALSE)
-
-    phi1 <- fit1$.estimate;  phi2 <- fit2$.estimate
-    G1 <- fit1$.G;  H1 <- fit1$.H;  G2 <- fit2$.G;  H2 <- fit2$.H
-    GH1 <- sqrt(G1*H1);  GH2 <- sqrt(G2*H2)
-    proj5 <- cbind(h1_A1=fit1$.h1_A, h1_A2=fit2$.h1_A,
-                   h1_B1=fit1$.h1_B, h1_B2=fit2$.h1_B, h1_C=fit1$.h1_C)
-    is_tau_b <- identical(fit1$.measure, "tau_b");  scale_N <- if (is_tau_b) 2 else 1
-    deMCC  <- phi1 - phi2
-    g5 <- c(scale_N/(2*GH1), -scale_N/(2*GH2),
-            -phi1/(4*H1), phi2/(4*H2), -deMCC/(4*G1))
-    g5_z <- g5 / (1 - deMCC^2)
-    S5   <- cov(proj5)
-    SE   <- sqrt(4/N * as.vector(t(g5)   %*% S5 %*% g5))
-    zSE  <- sqrt(4/N * as.vector(t(g5_z) %*% S5 %*% g5_z))
-    za2  <- qnorm(1 - alpha/2)
-    p_   <- switch(ha,
-        "two-sided" = 2*pnorm(-abs(deMCC)/SE),
-        "greater"   = pnorm(deMCC/SE, lower.tail=FALSE),
-        "less"      = pnorm(deMCC/SE))
-    z_d  <- atanh(deMCC)
-    list(estimate=deMCC, se=SE, z_se=zSE,
-         p_value=p_, ci_lower=tanh(z_d-za2*zSE), ci_upper=tanh(z_d+za2*zSE),
-         corr12=NA_real_, method="Hawkins", S5=S5, g5=g5, proj5=proj5)
-}
 
 
 ## == #8  print / tidy extensions ==============================================

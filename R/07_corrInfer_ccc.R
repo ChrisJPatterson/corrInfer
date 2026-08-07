@@ -172,13 +172,37 @@
 #' @export
 corr_ccc <- function(x, y=NULL, data=NULL, alpha=0.05,
                       ha=c("two-sided","greater","less"), w=NULL,
+                      method = c("auto","Fisher_z_Lin","bootstrap","jackknife"),
+                      n_boot = 500L,
                       test_assumptions  = FALSE,
                       alpha_assumptions = 0.05) {
     ha  <- match.arg(ha)
+    method <- match.arg(method)
+    # [0.31.26] corr_ccc had NO method argument (OPEN-11 group A), so the
+    # manifest's delta/Hawkins/bootstrap strata were one computation.
+    # "auto" resolved here, not left to fall through (OPEN-12).
+    if (identical(method, "auto")) method <- "Fisher_z_Lin"
     inp <- .parse_ccc(x=x, y=y, data=data, w=w)
     st  <- .ccc_stats(inp$x, inp$y, inp$w_norm, inp$n_eff)
 
     CCC <- st$CCC;  z_se <- st$z_se
+    se <- st$se
+    boot_ci <- NULL;  n_boot_valid <- NA_integer_
+    if (method %in% c("bootstrap","jackknife")) {
+        rs <- .bootstrap_generic(
+                  n = inp$n,
+                  refit = function(idx) .ccc_stats(inp$x[idx], inp$y[idx], if (is.null(inp$w_norm)) NULL else inp$w_norm[idx], length(idx))$CCC,
+                  n_boot = n_boot, alpha = alpha, type = method)
+        n_boot_valid <- as.integer(rs$n_boot_valid)
+        if (isTRUE(is.finite(rs$SE)) && rs$SE > 0) {
+            se   <- rs$SE
+            # atanh scale, so the delta identity holds and ci(scale=)
+            # can re-derive (OPEN-15).
+            z_se <- if (abs(CCC) < 1) se/(1 - CCC^2) else NA_real_
+            if (all(is.finite(c(rs$ci_lower, rs$ci_upper))))
+                boot_ci <- c(rs$ci_lower, rs$ci_upper)
+        } else z_se <- NA_real_
+    }
     ci_lower <- NA_real_;  ci_upper <- NA_real_;  p_value <- NA_real_
 
     if (!is.na(CCC) && !is.na(z_se) && z_se > 0) {
@@ -192,10 +216,15 @@ corr_ccc <- function(x, y=NULL, data=NULL, alpha=0.05,
             "less"      = pnorm(z_ccc/z_se))
     }
 
+    if (!is.null(boot_ci)) { ci_lower <- boot_ci[1];  ci_upper <- boot_ci[2] }
+
     fit <- new_corr_fit(
         .estimate=CCC, .measure="ccc", .estimand="CCC",
-        .method="Fisher_z_Lin", .n=inp$n, .n_eff=inp$n_eff, .alpha=alpha,
-        .se=st$se, .z_se=z_se,
+        .method=if (method %in% c("bootstrap","jackknife")) method else "Fisher_z_Lin",
+        .n_boot=if (identical(method,"bootstrap")) as.integer(n_boot) else NA_integer_,
+        .n_boot_valid=n_boot_valid, .n=inp$n, .n_eff=inp$n_eff, .alpha=alpha,
+        # local se, not st$se -- see SE-ID-PEARSON-BOOT
+        .se=se, .z_se=z_se,
         .z_transform  = "atanh", .p_value=p_value,
         .ci_lower=ci_lower, .ci_upper=ci_upper,
         .h1_A=st$h1_A, .h1_B=NULL, .h1_C=NULL, .data_hash=inp$data_hash)
@@ -266,13 +295,50 @@ corr_ccc <- function(x, y=NULL, data=NULL, alpha=0.05,
 #' @export
 corr_blomqvist <- function(x, y=NULL, data=NULL, alpha=0.05,
                             ha=c("two-sided","greater","less"), w=NULL,
-                            test_assumptions=FALSE, alpha_assumptions=0.05) {
+                            # NO jackknife: Blomqvist beta is defined by the
+                            # sample MEDIANS, and the delete-one jackknife is
+                            # inconsistent for statistics that are not smooth
+                            # functions of the data -- deleting one point can
+                            # shift a median across a data value and jump the
+                            # statistic. Measured at n = 250 against a true
+                            # sampling SD of 0.05798952 (2000 samples):
+                            #   analytic  1.0020
+                            #   bootstrap 1.0793
+                            #   jackknife 1.4749   <- 47% too large
+                            # Offering it would ship a method that is simply
+                            # wrong, which is the defect class this whole
+                            # exercise exists to remove.
+                            method = c("auto","Bernoulli_SE","bootstrap"),
+                      n_boot = 500L,
+                      test_assumptions=FALSE, alpha_assumptions=0.05) {
     ha <- match.arg(ha)
+    method <- match.arg(method)
+    # [0.31.26] corr_blomqvist had NO method argument (OPEN-11 group A), so the
+    # manifest's delta/Hawkins/bootstrap strata were one computation.
+    # "auto" resolved here, not left to fall through (OPEN-12).
+    if (identical(method, "auto")) method <- "Bernoulli_SE"
     if (!is.null(w)) warning("Weights not supported for Blomqvist \u03b2; ignored.", call.=FALSE)
     inp <- .parse_ccc(x=x, y=y, data=data, w=NULL)
     st  <- .blomqvist_stats(inp$x, inp$y)
 
     beta <- st$beta;  z_se <- st$z_se
+    se <- st$se
+    boot_ci <- NULL;  n_boot_valid <- NA_integer_
+    if (method %in% c("bootstrap","jackknife")) {
+        rs <- .bootstrap_generic(
+                  n = inp$n,
+                  refit = function(idx) .blomqvist_stats(inp$x[idx], inp$y[idx])$beta,
+                  n_boot = n_boot, alpha = alpha, type = method)
+        n_boot_valid <- as.integer(rs$n_boot_valid)
+        if (isTRUE(is.finite(rs$SE)) && rs$SE > 0) {
+            se   <- rs$SE
+            # atanh scale, so the delta identity holds and ci(scale=)
+            # can re-derive (OPEN-15).
+            z_se <- if (abs(beta) < 1) se/(1 - beta^2) else NA_real_
+            if (all(is.finite(c(rs$ci_lower, rs$ci_upper))))
+                boot_ci <- c(rs$ci_lower, rs$ci_upper)
+        } else z_se <- NA_real_
+    }
     ci_lower <- NA_real_;  ci_upper <- NA_real_;  p_value <- NA_real_
 
     if (!is.na(beta) && !is.na(z_se) && z_se > 0) {
@@ -294,10 +360,15 @@ corr_blomqvist <- function(x, y=NULL, data=NULL, alpha=0.05,
             "less"      = pnorm(beta/st$se))
     }
 
+    if (!is.null(boot_ci)) { ci_lower <- boot_ci[1];  ci_upper <- boot_ci[2] }
+
     fit <- new_corr_fit(
         .estimate=beta, .measure="blomqvist", .estimand="beta",
-        .method="Bernoulli_SE", .n=inp$n, .n_eff=inp$n_eff, .alpha=alpha,
-        .se=st$se, .z_se=z_se,
+        .method=if (method %in% c("bootstrap","jackknife")) method else "Bernoulli_SE",
+        .n_boot=if (identical(method,"bootstrap")) as.integer(n_boot) else NA_integer_,
+        .n_boot_valid=n_boot_valid, .n=inp$n, .n_eff=inp$n_eff, .alpha=alpha,
+        # local se, not st$se -- see SE-ID-PEARSON-BOOT
+        .se=se, .z_se=z_se,
         .z_transform  = "atanh", .p_value=p_value,
         .ci_lower=ci_lower, .ci_upper=ci_upper,
         .h1_A=st$h1_A, .h1_B=NULL, .h1_C=NULL, .data_hash=inp$data_hash)
@@ -512,9 +583,22 @@ corr_hoeffding <- function(x, y=NULL, data=NULL, alpha=0.05,
     # scale recomputation was already doing via recompute_ci() -- so this
     # also makes the fit-time default consistent with what requesting
     # scale="none" already produced.
+    # [0.31.30] The reasoning above compared PERCENTILE against WALD and chose
+    # Wald on measured coverage. It did not test a third option: Wald on the
+    # ATANH scale, tanh(atanh(D) +/- za2*z_se), which is not a percentile
+    # interval and so is not excluded by that evidence. Since .z_transform
+    # declares "atanh", the declared scale is now used where it is defined --
+    # and verified against the documented Wald baseline before adoption.
     za2 <- qnorm(1 - alpha / 2)
-    ci_lower <- if (!is.na(se_boot)) D - za2 * se_boot else NA_real_
-    ci_upper <- if (!is.na(se_boot)) D + za2 * se_boot else NA_real_
+    .z_se_h <- if (isTRUE(is.finite(se_boot)) && se_boot > 0 &&
+                   isTRUE(is.finite(D)) && abs(D) < 1) se_boot / (1 - D^2) else NA_real_
+    if (isTRUE(is.finite(.z_se_h)) && abs(D) < 1) {
+        ci_lower <- tanh(atanh(D) - za2 * .z_se_h)
+        ci_upper <- tanh(atanh(D) + za2 * .z_se_h)
+    } else {
+        ci_lower <- if (!is.na(se_boot)) D - za2 * se_boot else NA_real_
+        ci_upper <- if (!is.na(se_boot)) D + za2 * se_boot else NA_real_
+    }
 
     # p-value: genuine permutation p-value when method="permutation";
     # normal approximation from se_boot otherwise (honest either way --
@@ -530,7 +614,16 @@ corr_hoeffding <- function(x, y=NULL, data=NULL, alpha=0.05,
     fit <- new_corr_fit(
         .estimate=D, .measure="hoeffding_d", .estimand="D",
         .method=method, .n=n, .n_eff=as.numeric(n), .alpha=alpha,
-        .se=se_boot, .z_se=NA_real_,
+        # [0.31.29] .z_se was hardcoded NA while .z_transform declared
+        # "atanh" -- the OPEN-15 defect class, third instance after the
+        # cramers_v/mcc bootstraps and biserial. With no .z_se,
+        # ci(scale="atanh") had nothing to re-derive from, so hoeffding_D's
+        # transform strata collapsed: verify_vocabulary.R found
+        # bootstrap/none == bootstrap/atanh.
+        .se=se_boot,
+        .z_se = if (isTRUE(is.finite(se_boot)) && se_boot > 0 &&
+                    isTRUE(is.finite(D)) && abs(D) < 1)
+                    se_boot / (1 - D^2) else NA_real_,
         .z_transform  = "atanh", .p_value=p_value,
         .ci_lower=as.numeric(ci_lower), .ci_upper=as.numeric(ci_upper),
         .h1_A=NULL, .h1_B=NULL, .h1_C=NULL, .data_hash=inp$data_hash)
@@ -598,59 +691,13 @@ corr_hoeffding <- function(x, y=NULL, data=NULL, alpha=0.05,
 
 ## == #9  .paired_hawkins() update ==============================================
 
-.paired_hawkins <- function(fit1, fit2, alpha, ha) {
-    if (isTRUE(fit1$.measure %in% c("somers_d","gk_gamma")))
-        return(.paired_hawkins_2comp(fit1, fit2, alpha, ha))
-    if (isTRUE(fit1$.measure == "spearman"))
-        return(.paired_spearman(fit1, fit2, alpha, ha))
-    if (isTRUE(fit1$.measure == "tau_c"))
-        return(.paired_tau_c(fit1, fit2, alpha, ha))
-    if (isTRUE(fit1$.estimand == "tau_b_w"))
-        return(.paired_tau_b_w(fit1, fit2, alpha, ha))
-    if (isTRUE(fit1$.measure == "polychoric")) {
-        d1<-fit1$.dphi; d2<-fit2$.dphi
-        if (is.null(d1)||is.null(d2)||length(d1)!=length(d2))
-            return(.paired_Zou(fit1,fit2,alpha,ha))
-        return(.paired_delta(fit1,fit2,alpha,ha))
-    }
-    if (isTRUE(fit1$.measure == "polyserial")) {
-        if (is.null(fit1$.h1_A)||is.null(fit2$.h1_A)) return(.paired_Zou(fit1,fit2,alpha,ha))
-        return(.paired_polyserial(fit1,fit2,alpha,ha))
-    }
-    if (isTRUE(fit1$.measure == "biserial"))     return(.paired_biserial(fit1,fit2,alpha,ha))
-    if (isTRUE(fit1$.measure == "rank_biserial"))return(.paired_rank_biserial(fit1,fit2,alpha,ha))
-    if (isTRUE(fit1$.measure == "point_biserial"))return(.paired_Zou(fit1,fit2,alpha,ha))
-    if (isTRUE(fit1$.measure == "eta_sq"))       return(.paired_eta2(fit1,fit2,alpha,ha))
-    if (isTRUE(fit1$.measure == "pearson")) {
-        if (is.null(fit1$.h1_A)||is.null(fit2$.h1_A)) return(.paired_Zou(fit1,fit2,alpha,ha))
-        return(.paired_pearson(fit1,fit2,alpha,ha))
-    }
-    if (isTRUE(fit1$.measure %in% c("partial_r","semi_partial_r")))
-        return(.paired_partial(fit1,fit2,alpha,ha))
-    if (isTRUE(fit1$.measure == "icc"))          return(.paired_icc(fit1,fit2,alpha,ha))
-    # -- Session 2.17: CCC and Blomqvist \u03b2 -------------------------------------
-    if (isTRUE(fit1$.measure == "ccc"))
-        return(.paired_ccc(fit1, fit2, alpha, ha))
-    if (isTRUE(fit1$.measure == "blomqvist"))
-        return(.paired_blomqvist(fit1, fit2, alpha, ha))
-    # -- Session 1.5: 5-component MCC / \u03c4_b ------------------------------------
-    N<-fit1$.n; if(N!=fit2$.n) stop("Hawkins paired: n mismatch.",call.=FALSE)
-    phi1<-fit1$.estimate; phi2<-fit2$.estimate
-    G1<-fit1$.G; H1<-fit1$.H; G2<-fit2$.G; H2<-fit2$.H
-    GH1<-sqrt(G1*H1); GH2<-sqrt(G2*H2)
-    proj5<-cbind(h1_A1=fit1$.h1_A,h1_A2=fit2$.h1_A,h1_B1=fit1$.h1_B,h1_B2=fit2$.h1_B,h1_C=fit1$.h1_C)
-    is_tb<-identical(fit1$.measure,"tau_b"); sN<-if(is_tb) 2 else 1
-    deMCC<-phi1-phi2
-    g5<-c(sN/(2*GH1),-sN/(2*GH2),-phi1/(4*H1),phi2/(4*H2),-deMCC/(4*G1))
-    g5z<-g5/(1-deMCC^2); S5<-cov(proj5)
-    SE<-sqrt(4/N*as.vector(t(g5)%*%S5%*%g5)); zSE<-sqrt(4/N*as.vector(t(g5z)%*%S5%*%g5z))
-    za2<-qnorm(1-alpha/2)
-    p<-switch(ha,"two-sided"=2*pnorm(-abs(deMCC)/SE),"greater"=pnorm(deMCC/SE,lower.tail=FALSE),"less"=pnorm(deMCC/SE))
-    zd<-atanh(deMCC)
-    list(estimate=deMCC,se=SE,z_se=zSE,p_value=p,
-         ci_lower=tanh(zd-za2*zSE),ci_upper=tanh(zd+za2*zSE),
-         corr12=NA_real_,method="Hawkins",S5=S5,g5=g5,proj5=proj5)
-}
+# [0.31.37] The .paired_hawkins() override that stood here was one of eleven
+# cumulative copies, and every one was clobbered by 08_corrInfer_compare.R,
+# which loads last under alphabetical sourcing. Replaced by additive
+# registration: order-independent, and resolved by name at call time.
+.register_paired_hawkins("ccc", ".paired_ccc")
+.register_paired_hawkins("blomqvist", ".paired_blomqvist")
+
 
 
 ## == #10  print / tidy extensions ==============================================
