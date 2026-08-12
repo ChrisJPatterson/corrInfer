@@ -84,3 +84,5 @@ H1-PRESENT-MCC-HAWKINS	mcc	h1	tab_3x3_a	1	1e-12	identity	method='Hawkins' must p
 DEFAULT-PATH-ALL-MEASURES	<all>	method	default_path_sweep	0	0.5	identity	corr()'s documented default must resolve to a real method with a finite SE, for every measure	NA	NA	NA	NA	pending
 PAIRED-HAWKINS-REGISTRY	<compare>	dispatch	registry	20	0.5	identity	every measure shipping a paired-Hawkins handler must have it reachable	NA	NA	NA	NA	pending
 PAIRED-HAWKINS-DISPATCH	pearson	dispatch	xy_se	1	1e-12	identity	compare(design='paired', method='Hawkins') must reach the registered handler	NA	NA	NA	NA	pending
+PAIRED-HAWKINS-REPORTS-METHOD	pearson	dispatch	xy_se	1	1e-12	identity	compare(paired, Hawkins) must REPORT 'Hawkins', not the handler's own name	NA	NA	NA	NA	pending
+PAIRED-HAWKINS-KEEPS-IMPL	pearson	dispatch	xy_se	1	1e-12	identity	compare(paired, Hawkins) must record the serving handler in .method_impl	NA	NA	NA	NA	pending

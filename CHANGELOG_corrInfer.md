@@ -38,6 +38,218 @@ changelog documents the prior codebase through v3.2.0 (2026-05-18).
 
 ---
 
+## [0.31.39] — 2026-08-11 · The compare manifest is derived from the package; the fit method decides what the compare method can be
+
+*Harness only. No package R code changed.*
+
+### The compare axes had drifted in both directions at once
+
+The fit axes were rebuilt from a derived vocabulary at 0.31.29, because a
+hardcoded method grid drifts from what the package implements. Stage P.1.C/D/E
+were not, and by 0.31.38 the grid was wrong in both directions simultaneously:
+**12 phantom (method, label) pairs** enumerated strata `compare()` silently
+substitutes, while `.compare_hawkins_confirmed_broken` **excluded Hawkins from
+the four measures where 0.31.37 had just made it work**.
+
+`Hawkins` is the only compare method that estimates `corr12` — the only
+genuinely paired inference in the axis. Measured `corr12`: `pearson` +0.1040,
+`ccc` +0.1040, `rank_biserial` +0.0560, `blomqvist` +0.0413; every other path
+reports 0 or NA, meaning the pairing is not used at all.
+
+### Two layers, because only one of them can be probed
+
+`.compare_specs_for(label, design)` returns `(method, transform, fit_method)`:
+
+- **Layer 1, probe** — will `compare()` honour this, or substitute?
+- **Layer 2, admissibility** — is this transform meaningful for this estimand?
+
+Layer 2 **cannot** be derived from layer 1. `compare()` honours
+`cramers_V + Zou + MT` perfectly well; it is meaningless on a [0,1] scale. An
+earlier draft proposed adding `atanh` to the [-1,1] axis *because the probe
+honoured it everywhere* — which would have added a stratum that runs cleanly,
+reports honestly and means nothing. The transform is chosen so the
+**difference** lands on a sane range: [-1,1] measures → difference on [-2,2] →
+`MT`; [0,1] measures → difference on [-1,1] → `atanh`.
+
+### The discriminator is numerical, not nominal
+
+A transform yielding a **bit-identical** interval to `none` did not run,
+whatever it reports. **54 of 126** (method, transform, design) strata were
+duplicates — every Zou stratum, every measure, both designs. Zou is MOVER: it
+combines stored component CIs, so there is no z-scale SE for a transform to
+act on, and `08_corrInfer_compare.R:527` declines the override deliberately.
+The behaviour is statistically correct; reporting the requested transform is
+not. A name test cannot see this — the transform did not happen and the name
+matches perfectly.
+
+This is the same discriminator that settled OPEN-17, where Hawkins' se of
+0.0597 against Zou's 0.0619 proved a computation had run that its label denied.
+
+### The fit method decides which compare method is reachable
+
+`.h1_A` (paired Hawkins) exists only under `method="Hawkins"`; `.dphi` (paired
+delta) only under delta/default. A probe using **default** fits concluded that
+`mcc` could not do paired Hawkins and that `tau_b`/`spearman`/`somers_d`
+supported only `Zou`. Both false — at n=250 paired Hawkins gives 0.0556296122
+/ 0.0582568038 / 0.0548985237 against Zou's 0.0600460927 / 0.0603963031 /
+0.0599310579.
+
+The harness had this right all along: `simulate_P5()` resolves one method
+through `.fit_method_guard()` and uses it for both fits **and** the compare
+call. **The vocabulary's job is to predict the harness, not the API in the
+abstract.** `add_job()` now RECORDS `fit_method` rather than leaving it to be
+re-derived at run time — two derivations of one value is the shape of defect
+this round exists to close.
+
+Related trap: `.dphi =` appears in `04_corrInfer_spearman.R` and
+`04_corrInfer_somers.R`, but the **fitted objects do not carry it**. A
+file-level grep says those measures support paired delta; the object says they
+do not, and the object is right.
+
+### Result, R 4.5.0
+
+| | before | after |
+|---|---|---|
+| manifest | 27,018 | **25,842** |
+| P.5 / P.6 / P.7 | 2256 / 1128 / 216 | **1296 / 912 / 216** |
+| `fit_method` | *(no column)* | Hawkins 1224, delta 840, Zou 360 |
+| compare `logit` | present | **absent** — it is an estimand (OPEN-19) |
+
+**Smoke: 44/44 ok, COERCED zero** — the first complete smoke of P.5/P.6/P.7,
+and the claim the round makes: every stratum the manifest enumerates is one
+the harness will actually run.
+
+`.corr_name()` gains the bare `cramers_V` label. Absent from the map it
+returned the label unchanged, `match.arg` rejected it against the package's
+lowercase measure names, and the transform axis silently degraded to `none`
+for 72 P.1.F rows — with a printed note that read as informational.
+## [0.31.38] — 2026-08-08 · A method that ran was reported under its handler's name, and three separate mechanisms discarded it
+
+### `.method` named the implementation, not the method (OPEN-17)
+
+`compare(design="paired", method="Hawkins")` dispatches through
+`.PAIRED_HAWKINS_REG`. The returned object's `.method` carried the
+**handler's** name:
+
+| measure | requested | reported |
+|---|---|---|
+| `pearson` | `Hawkins` | `pearson_h1_paired` |
+| `ccc` | `Hawkins` | `ccc_h1_paired` |
+| `rank_biserial` | `Hawkins` | `rank_biserial_DeLong_paired` |
+| `blomqvist` | `Hawkins` | `blomqvist_h1_paired` |
+
+Every consumer that asks "did it run what I asked for" by comparing names
+concluded it had not.
+
+**It had.** On a shared-truth paired `pearson` fixture (n = 200, seed
+20260807):
+
+| requested | `.method` | se |
+|---|---|---|
+| `Hawkins` | `pearson_h1_paired` | 0.05970771004 |
+| `Zou` | `Zou` | 0.06187614423 |
+| `delta` | `Zou` | 0.06187614423 |
+
+`delta` returns Zou's SE **exactly** — the documented `.dphi`-missing
+fallback, a real substitution, correctly rejected. `Hawkins` returns a
+distinct value, so a distinct computation ran. **The discriminator between
+honoured and substituted is the number; the label is what the consumers
+used.**
+
+### Three mechanisms, one stratum, all four measures
+
+The four affected measures are exactly those 0.31.37's registry made
+reachable, so the previous round's fix was being reversed one layer up:
+
+1. `.compare_stratum_valid()` keeps a method only when
+   `identical(as.character(cp$.method)[1], m)`. The stratum never enters the
+   manifest. **Fixed here.**
+2. `collate_results.R`'s provenance gate admits a fallback when
+   `startsWith(ran, paste0(asked, "_"))`. `Hawkins_jackknife` passes;
+   `pearson_h1_paired` does not. Survivors are flagged `method_mismatch` →
+   `unjudgeable`. **Fixed here**, with no harness edit — the harness reads
+   `cmp$.method`, which now says `Hawkins`.
+3. `generate_manifest.R` carries
+   `.compare_hawkins_confirmed_broken <- c("pearson","rank_biserial","blomqvist_beta","ccc")`,
+   correct when written and false since 0.31.37. **Still open — OPEN-18.**
+
+### The fix
+
+`.paired_hawkins()` normalises the handler's result at the single dispatch
+site, so all twenty handlers are covered without editing twenty files:
+
+```r
+hres <- h(fit1, fit2, alpha, ha)
+hres$method_impl <- hres$method
+hres$method      <- "Hawkins"
+```
+
+`.method` names the METHOD. `.method_impl` keeps which handler served it —
+added to `new_corr_diff()` defaults and surfaced in `tidy.corr_diff()` —
+because that detail is what made this diagnosable and discarding it to fix
+the label would trade one blindness for another.
+
+**Every number is unchanged.** Verified A/B against 0.31.37 on identical
+fixtures: `pearson` 0.05970771004, `ccc` 0.05939037196, `rank_biserial`
+0.08218174488, `blomqvist` 0.08392387074, before and after. Labels
+corrected, arithmetic untouched.
+
+### Stage 0 could not have caught it, and now can
+
+`PAIRED-HAWKINS-DISPATCH` returns `1` for any non-NULL `compare()` result and
+never inspects `.method`. "Registration alone is not reachability" was the
+right lesson at 0.31.37; the assertion written for it tests reachability by
+**absence of an error**, so it passed throughout and always would.
+
+Two assertions added, both negative-controlled — **0 against 0.31.37, 1
+after**, while `PAIRED-HAWKINS-DISPATCH` scores 1 in both:
+
+- `PAIRED-HAWKINS-REPORTS-METHOD` — the reported name must be `Hawkins`
+- `PAIRED-HAWKINS-KEEPS-IMPL` — `.method_impl` must still name the handler
+
+Stage 0 on the patched build: **88 assertions, 87 pass, 1 xfail (OPEN-16), 29
+measures.** R 4.3.3 in a sandbox; confirmation on 4.5.0 is what this round's
+LONI run is for.
+
+### The compare vocabulary existed in exactly one place, and it was not the repo
+
+`manifest_vocabulary.R` was 356 lines in `corrInferMC@1741a44` and 492 in the
+project-knowledge snapshot. The diff is asymmetric — **0 lines only in the
+committed file, 136 only in the snapshot** — a pure extension carrying
+`.pair_confmat()`, `.compare_methods_for()` and `.compare_stratum_valid()`.
+The work tree was clean at `1741a44`, so the cluster did not have them
+either. A single overwrite of that snapshot would have destroyed the compare
+vocabulary with nothing to indicate a loss. It is committed here.
+
+Related: `.fit_method_for_compare()`, named in `HANDOFF_0_31_37.md` as a key
+function of this file, exists in neither repository nor the snapshot. The
+function that does the work is `.fit_method_guard()`
+(`sim_functions.R:885`). Declared but not delivered, this time in the
+handoff.
+
+### Round tooling (from the earlier 0.31.38 draft, retained)
+
+`emit_copy_block.sh` emitted a single block mixing `~/Downloads` (iMac only)
+with `/ifs/loni` (cluster only) — unrunnable in either terminal, so it was
+hand-edited before every use, and the tool existed to stop hand-editing.
+`git_round_0_31_37.sh` named `~/git-repos/corrInfer`, which does not exist:
+these are separate git dirs with work trees on the SMB mount, and `cd`-ing
+into a git dir does not stage a work tree elsewhere; dry-run mode showed this
+as an empty diff. Both replacements then shipped GNU-only constructs
+(`paste -sd' '`, `date -u -r FILE`) to a BSD userland, having been tested
+only in a Linux sandbox — the recurring class expressed against the
+environment. All three tools are session scaffolding and remain untracked, as
+`build_corrInfer.sh` always has been; the record lives here.
+
+### 0.31.36 has no entry, and the guard could not have caught it
+
+`0.31.36` appears nowhere in the package repository. The 0.31.37 prepend
+script read `s.index("## [0.31.36]") if "## [0.31.36]" in s else ...` — a
+fallback for the absent header — and the check beside it verified entries
+were **descending**, which `37, 35, 34` satisfies. Only half of "descending,
+no gaps" was ever mechanised. `git_round.sh` now refuses to tag a version
+with no entry and reports gaps; the gap is left documented rather than
+back-filled with invented content.
 ## [Unreleased] — planned **0.32.0** on Stage P.1.A certification
 
 **The 0.31.x series ends when Stage P.1.A certifies.** The version bump marks a

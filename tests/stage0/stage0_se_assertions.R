@@ -843,3 +843,49 @@ s0_assert("PAIRED-HAWKINS-DISPATCH", "pearson", "dispatch", "xy_se",
                    error = function(e) NULL)
     if (is.null(r)) 0 else 1
   }))
+
+# [0.31.38] OPEN-17. PAIRED-HAWKINS-DISPATCH above returns 1 whenever compare()
+# yields a non-NULL result and never inspects `.method`. It therefore passed
+# throughout the period when every registered handler reported its OWN name --
+# "pearson_h1_paired" -- where callers expected "Hawkins". Two consumers tested
+# `reported == requested`, concluded Hawkins had not run, and discarded the
+# stratum: the manifest vocabulary dropped it, and collate's provenance gate
+# marked survivors unjudgeable. The 0.31.37 registry fix was reversed one layer
+# up, and Stage 0 could not see it, because the assertion tested reachability by
+# ABSENCE OF AN ERROR.
+#
+# This asserts the reported NAME. It fails against 0.31.37 and passes after the
+# dispatch normalises `.method` to the method and keeps the handler in
+# `.method_impl`. Verified in both directions before being committed.
+s0_assert("PAIRED-HAWKINS-REPORTS-METHOD", "pearson", "dispatch", "xy_se",
+  reference  = 1,
+  tolerance  = 1e-12,
+  provenance = "identity",
+  source_ref = "compare(paired, Hawkins) must REPORT 'Hawkins', not the handler's own name",
+  expr = quote({
+    x <- fxs("xy_se")$x;  y <- fxs("xy_se")$y
+    z <- 0.5*x + sqrt(1 - 0.25)*rnorm(length(x))
+    f1 <- corr(list(x, y), measure = "pearson")
+    f2 <- corr(list(z, y), measure = "pearson")
+    r  <- tryCatch(compare(f1, f2, design = "paired", method = "Hawkins"),
+                   error = function(e) NULL)
+    if (is.null(r)) 0 else as.integer(identical(as.character(r$.method)[1], "Hawkins"))
+  }))
+
+# And that the handler that served it is still recoverable: `.method` naming the
+# method must not cost the provenance that made OPEN-17 diagnosable.
+s0_assert("PAIRED-HAWKINS-KEEPS-IMPL", "pearson", "dispatch", "xy_se",
+  reference  = 1,
+  tolerance  = 1e-12,
+  provenance = "identity",
+  source_ref = "compare(paired, Hawkins) must record the serving handler in .method_impl",
+  expr = quote({
+    x <- fxs("xy_se")$x;  y <- fxs("xy_se")$y
+    z <- 0.5*x + sqrt(1 - 0.25)*rnorm(length(x))
+    f1 <- corr(list(x, y), measure = "pearson")
+    f2 <- corr(list(z, y), measure = "pearson")
+    r  <- tryCatch(compare(f1, f2, design = "paired", method = "Hawkins"),
+                   error = function(e) NULL)
+    if (is.null(r)) 0 else as.integer(identical(as.character(r$.method_impl)[1],
+                                                "pearson_h1_paired"))
+  }))

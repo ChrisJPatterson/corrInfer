@@ -1575,3 +1575,275 @@ directly on LONI, and via an SMB mount at
 
 Removing any of them would discard working functionality and, worse, would hide
 the finding rather than record it.
+
+---
+
+## OPEN-17 — paired-Hawkins handlers reported their own name where a method name was expected
+
+**Opened** 2026-08-08 · **Closed** 0.31.38 · corrInfer 0.31.37 / corrInferMC 1741a44
+
+`compare(design="paired", method="Hawkins")` dispatches through
+`.PAIRED_HAWKINS_REG`, and the result's `.method` carried the HANDLER's name:
+`pearson_h1_paired`, `ccc_h1_paired`, `rank_biserial_DeLong_paired`,
+`blomqvist_h1_paired`. Every consumer testing `reported == requested`
+concluded Hawkins had not run.
+
+Hawkins DID run. On a shared-truth paired pearson fixture (n=200, seed
+20260807) it returns se = 0.05970771004 where Zou returns 0.06187614423,
+while `delta` returns Zou's value EXACTLY — a real fallback. The
+discriminator between honoured and substituted is the value; the label is
+what the consumers used.
+
+THREE independent mechanisms stripped the same stratum, on exactly the four
+measures the 0.31.37 registry made reachable:
+
+1. `.compare_stratum_valid()` — `identical(got, m)` fails, stratum never
+   enters the manifest. **Fixed by 0.31.38.**
+2. `collate_results.R` provenance gate — `startsWith(ran, "Hawkins_")` admits
+   `Hawkins_jackknife` but not `pearson_h1_paired`, so survivors are flagged
+   `method_mismatch` → `unjudgeable`. **Fixed by 0.31.38.**
+3. `generate_manifest.R`'s hardcoded
+   `.compare_hawkins_confirmed_broken <- c("pearson","rank_biserial","blomqvist_beta","ccc")`
+   — correct when written, false since 0.31.37. **STILL OPEN, see OPEN-18.**
+
+Stage 0 could not see any of it: `PAIRED-HAWKINS-DISPATCH` returns 1 for any
+non-NULL result and never inspects `.method`. Reachability was tested by
+absence of an error.
+
+**Resolution (0.31.38)**: `.paired_hawkins()` normalises the handler result —
+`.method` names the method, `.method_impl` keeps the handler. One dispatch
+site covers all twenty handlers. Two assertions added, negative-controlled at
+0 before / 1 after.
+
+---
+
+## OPEN-18 — the compare and power manifest axes are hardcoded grids that have drifted from what compare() honours
+
+**Opened** 2026-08-08 · **Blocks** Stage P.1.C–F
+
+The fit axes were rebuilt from a derived vocabulary at 0.31.29 because a
+hardcoded method grid drifts from what the package implements. The compare
+axes (P.5–P.7) were not, and have drifted in BOTH directions at once.
+
+Measured against `.compare_methods_for()` at 0.31.38:
+
+| label | grid enumerates | compare() honours | phantom |
+|---|---|---|---|
+| `tau_b`, `spearman`, `somers_d` | delta, Hawkins, Zou | Zou | delta, Hawkins |
+| `pearson`, `ccc`, `rank_biserial`, `blomqvist_beta` | delta, Hawkins, Zou | Hawkins, Zou | delta |
+| `mcc_miM_star`, `cramers_V_raw` | delta, Hawkins, Zou | delta, Zou | Hawkins |
+
+**Twelve phantom (method, label) pairs**, one or more in every measure on the
+axis. Each enumerates a stratum where compare() silently substitutes another
+method — cells that consume cluster time and produce a coverage number for a
+method that never ran.
+
+Simultaneously `.compare_hawkins_confirmed_broken` EXCLUDES Hawkins for the
+four measures where it now works, so the grid is wrong in both directions.
+
+P.8 (power) has not yet been examined and is presumed to share the shape.
+
+**Fix**: rebuild the compare axis from `.compare_methods_for()` /
+`.compare_stratum_valid()`, as the fit axis was rebuilt from `.specs()`, and
+delete the hardcoded grids and the exclusion list. Then re-smoke: COERCED
+should go to zero.
+
+---
+
+## OPEN-19 — `logit` is an estimand (log odds ratio), not a transform of a difference
+
+**Opened** 2026-08-09 · **Blocks** P.1.C/P.1.D transform axis · corrInfer 0.31.38
+
+`compare(..., transform = "logit")` returns `.estimate` on the **difference**
+scale and an interval on a **different scale entirely**. Measured on a paired
+`cramers_v` fixture (n = 200, seed 20260807):
+
+```
+V1 = 0.431003   V2 = 0.310884
+difference        V1 - V2             = +0.120120
+log odds ratio    logit(V1)-logit(V2) = +0.518233
+compare() .estimate = +0.120120       <- difference scale
+compare() CI        = [+0.405110, +0.805446]
+  difference in CI? FALSE
+```
+
+The interval does not contain its own point estimate. Undoing the reporting
+map (`08_corrInfer_compare.R:134-137` applies `expit` to the bounds):
+
+```
+logit(ci_lower) = -0.384218
+logit(ci_upper) = +1.420684
+midpoint        = +0.518233   == log OR exactly (1e-9)
+```
+
+So the interval is **symmetric on the log-OR scale and correct there**, then
+expit-mapped for reporting. The estimator and SE are sound. What is wrong is
+that three quantities share one object with no field distinguishing them:
+`.estimate` on the difference scale, the interval on the expit-log-OR scale,
+`.estimand` reporting the FIT's estimand.
+
+**This is forced, not stylistic.** A difference of two [0,1] measures lies in
+[-1,1] and can be negative; `logit` is undefined there. So `logit` CANNOT be a
+transform of a difference -- only difference-of-logits, which is log OR. The
+package already knows this in another context: it rejects `logit` for `dcor`
+because the bias-corrected estimator is signed. And
+`08_corrInfer_compare.R:542-544` states it outright: *"the CI is for
+logit(V1)-logit(V2) = log OR, NOT for V1-V2."* The distinction was documented
+in the source and never reached the schema or the manifest.
+
+`atanh` and `MT` were checked and are NOT affected -- both are genuine
+transforms OF the difference, and the difference falls inside their intervals
+while the z-difference does not. Only `logit` is difference-of-transforms.
+
+**Scope**: `log_or` applies to measures that are genuinely PROBABILITIES --
+`auc_delong`, `harrell_c`, `uno_c`, whose null sits at logit(0.5) = 0 exactly.
+It does NOT apply to `cramers_v` and the null-at-0 family: V is not a
+probability, so "odds" names nothing, and logit(V) diverges precisely at the
+null the campaign must certify (measured: V = 0.033 at n = 4000 under exact
+independence; logit(0.001) = -6.91). Those strata should be **deleted, not
+renamed**.
+
+**Paired is out of scope**: the concordance measures fall back to Zou under
+`design = "paired"`, so the logit path is never reached. `log_or` is an
+**independent-only** estimand unless the paired path is built.
+
+**For future development, not now**: the [-1,1] analogue exists and is the
+Fisher z-difference, `atanh(phi1) - atanh(phi2)` -- a standard estimand for
+comparing correlations, and the same construction (difference of
+variance-stabilised values). It is currently UNREACHABLE: `transform="atanh"`
+yields a difference-scale CI, so there is no way to ask compare() for it.
+Recorded rather than built -- adding an axis for symmetry is how grids acquire
+strata nobody needs, and P.1.B is still empty.
+
+---
+
+## OPEN-20 — analytic methods ignore the `transform` axis and report success
+
+**Opened** 2026-08-09 · **Blocks** P.1.A, P.1.C, P.1.D cell counts · 0.31.38
+
+A transform that produces a BIT-IDENTICAL interval to `none` did not run. The
+vocabulary's name test cannot see this: the transform did not happen and the
+reported name matches perfectly. This is OPEN-17 inverted -- there a real
+computation carried the wrong name; here no computation carries the right one.
+
+**P.1.A -- 28 of 41 (measure, method) pairs** return an interval under `none`
+bit-identical to the interval under their own z-transform:
+
+| honours `transform` | ignores it |
+|---|---|
+| `bootstrap` (every measure), `jackknife` (some) | `Fisher_z`, `Fisher_z_Lin`, `delta`, `Hawkins`, `DeLong`, `Fleiss`, `ncp`, `F_dist`, `NCP_inversion`, `Bernoulli_SE`, `two-step`, `ML` |
+
+The pattern is structural: **analytic methods derive the SE on the stabilised
+scale and always build there**, so `none` has nothing to attach to; resampling
+methods genuinely respect the axis. Demonstrated on `pearson` + `Fisher_z`
+(n = 500, seed 99, r = 0.63277570):
+
+```
+transform=none  and  transform=atanh  ->  CI = [0.57710795, 0.68259039]  (identical)
+  r +/- z*(1-r^2)/sqrt(n-3)      = [0.58006147, 0.68548992]   match? FALSE
+  tanh(atanh(r) +/- z/sqrt(n-3)) = [0.57710795, 0.68259039]   match? TRUE
+  midpoint 0.62984917 vs r 0.63277570 -> asymmetric about r
+```
+
+`Fisher_z`'s primary quantity is the z-scale SE `1/sqrt(n-3)` (verified:
+`.z_se == 1/sqrt(n-3)` TRUE, `== 1/sqrt(n)` FALSE -- the `n-3` distinguishes
+it from a delta-method SE on the z scale). The raw `.se` is BACK-derived as
+`(1-r^2)/sqrt(n-3)`. So it is Fisher-on-z-then-back, not delta-then-transform.
+
+**Compare axes -- 54 of 126** (method, transform, design) strata bit-identical
+to their `none` baseline: every Zou stratum, every measure, both designs. Zou
+is MOVER and combines stored component CIs, so it has no z-scale SE and
+nothing for a transform to act on. `08_corrInfer_compare.R:527` flags this
+deliberately (`Zou CI should not be overridden by transform`). The behaviour
+is statistically CORRECT -- transforming a MOVER interval would double-count
+the component scaling -- but reporting the requested transform is not.
+
+**Consequence**: `transform` is a manifest column, so each duplicate is a
+separate job, coverage estimate and certification verdict for an interval that
+already exists under another label.
+
+**Not obviously a manifest fix.** Which side is wrong is a statistical call:
+if `Fisher_z` has no untransformed variant, `none` should be REJECTED by
+`match.arg` rather than silently ignored; if it does -- and
+`r +/- z*(1-r^2)/sqrt(n-3)` is an ordinary interval -- the package should
+compute it and the stratum is real but unimplemented. Resolve OPEN-21 first;
+the answer determines what the manifest should contain.
+
+---
+
+## OPEN-21 — the (measure, method, transform) space is unmapped, and invalid combinations are silently redirected rather than refused
+
+**Opened** 2026-08-09 · **Blocks** every manifest axis · 0.31.38
+
+Across this session, four distinct silent-substitution classes were measured.
+In every one, corrInfer accepted a request it did not honour and returned a
+result that looked correct:
+
+| class | example | reported |
+|---|---|---|
+| handler name for method name | paired Hawkins on `pearson` | `pearson_h1_paired` (OPEN-17) |
+| method falls back | paired `delta` on `tau_b` | `Zou` |
+| transform is a no-op | `Fisher_z` + `none` | `none` (OPEN-20) |
+| fit method silently decides reachability | `mcc` default fit | paired Hawkins unavailable |
+
+None raised an error. Two raised nothing at all.
+
+### The three questions
+
+**1. Which (measure, method, transform, estimand) combinations does the
+package actually support?** No artefact answers this. `match.arg()` lists are
+declarations, and the session's recurring finding is that declaration and
+delivery diverge: `.dphi =` appears in `04_corrInfer_spearman.R` and
+`04_corrInfer_somers.R`, but the fitted objects do not carry it -- the
+gradient is computed for the fit's own SE and never attached. A file-level
+grep says those measures support paired delta; the OBJECT says they do not.
+**The map must be built by probe against fitted objects, not by reading
+signatures.**
+
+**2. Where a combination is absent, is it a mathematical exclusion or an
+unimplemented one?** These require opposite responses and are currently
+indistinguishable. Known examples of each:
+
+- **Mathematical**: `logit` on a signed difference (undefined on negatives);
+  `logit` on a null-at-0 measure (diverges at the null); `Hawkins` as a
+  distinct method under `design="independent"` (with no covariance term the
+  difference variance IS `Var1 + Var2`, so every correct method coincides --
+  `delta` and `Hawkins` measured bit-identical for all 8 measures tested).
+- **Unimplemented**: Zou on the atanh scale (MOVER on a transformed scale is
+  well-defined -- transform the component bounds, combine, back-transform --
+  the package simply declines); the Fisher z-difference estimand (OPEN-19);
+  `pearson` lacks Student's t and the exact distribution; `adjusted` exists
+  for `tau` and `partial_r` but not `pearson`; circular and reflective
+  correlation are absent entirely.
+- **Unknown**: `Fisher` and `Fisher_z` both appear in method vocabularies --
+  whether these are two names for one method has not been established.
+
+**3. Should invalid combinations error?** Currently they are accepted and
+silently redirected. The campaign's entire purpose is certifying that a
+nominal 95% interval covers at 95%; a silent redirect certifies a DIFFERENT
+method under the requested name. The provenance gate in `collate_results.R`
+catches SOME of these post hoc by comparing `method_actual` -- but only where
+the reported name differs, which by construction excludes the no-op class.
+
+**Proposed**: a refusal, not a redirect. Where a combination is
+mathematically excluded, `match.arg` should not list it. Where it is
+unimplemented, the call should raise a classed condition naming the
+substitution (`corrInfer_method_substituted`), so a caller can catch it and
+the harness can record it. A warning is insufficient: warnings are suppressed
+throughout the harness (`suppressWarnings` in every replicate loop), which is
+precisely how these four classes survived.
+
+### Deliverable
+
+A `(measure, method, transform, estimand)` support matrix, derived by probe
+and stored as a package artefact rather than prose, with each absent cell
+labelled `excluded` (with reason) or `unimplemented` (with a pointer). It
+supersedes the manifest's hardcoded grids, gives the vocabulary a single
+source, and turns "does the package support this?" from a reading exercise
+into a lookup.
+
+**Note on scope**: `pearson` currently has ONE estimand (`"r"`), three real
+methods (`Fisher_z`, `bootstrap`, `jackknife`; `auto` resolves to `Fisher_z`),
+and per OPEN-20 the transform axis is inert for `Fisher_z`. So its true
+support is 3 methods x 1 live transform, against 6 strata the manifest
+currently enumerates.

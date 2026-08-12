@@ -361,7 +361,29 @@
     # Registration is additive and resolved by name at call time, so load
     # order cannot drop a handler.
     h <- .paired_hawkins_handler(fit1$.measure)
-    if (!is.null(h)) return(h(fit1, fit2, alpha, ha))
+    if (!is.null(h)) {
+        # [0.31.38] OPEN-17. Each registered handler reports its OWN name --
+        # "pearson_h1_paired", "ccc_h1_paired", "rank_biserial_DeLong_paired",
+        # "blomqvist_h1_paired" -- where callers expect the METHOD name. Two
+        # consumers tested `reported == requested` and concluded Hawkins had
+        # not run: manifest_vocabulary's .compare_stratum_valid() dropped the
+        # stratum, and collate_results.R's provenance gate marked survivors
+        # unjudgeable. Both failed on exactly the four measures the 0.31.37
+        # registry made reachable, so the fix silently reversed itself one
+        # layer up.
+        #
+        # Hawkins DID run: on a shared-truth paired pearson fixture it returns
+        # se = 0.0597077 where Zou returns 0.0618761, while `delta` returns
+        # Zou's value exactly -- a real fallback. The computation was never in
+        # doubt; only the label was.
+        #
+        # `.method` names the METHOD. `.method_impl` keeps which handler
+        # served it, because that detail is what made this diagnosable.
+        hres <- h(fit1, fit2, alpha, ha)
+        hres$method_impl <- hres$method
+        hres$method      <- "Hawkins"
+        return(hres)
+    }
 
     N    <- fit1$.n
     if (N != fit2$.n)
@@ -843,6 +865,7 @@
         .measure    = fit1$.measure,
         .estimand   = fit1$.estimand %||% NA_character_,
         .method     = res$method,
+        .method_impl = res$method_impl %||% NA_character_,
         .transform  = transform_actual,
         .design     = design_eff,
         .n          = fit1$.n,
@@ -869,6 +892,9 @@ tidy.corr_diff <- function(x, ...) {
         estimand   = x$.estimand   %||% NA_character_,
         design     = x$.design     %||% NA_character_,
         method     = x$.method     %||% NA_character_,
+        # [0.31.38] OPEN-17: surfaced so the harness can record WHICH handler
+        # served a registry-dispatched method without inferring it from a name.
+        method_impl = x$.method_impl %||% NA_character_,
         transform  = x$.transform  %||% NA_character_,
         estimate   = x$.estimate   %||% NA_real_,
         estimate1  = x$.estimate1  %||% NA_real_,

@@ -1178,6 +1178,9 @@ new_corr_diff <- function(...) {
         .se        = NA_real_,
         .z_se      = NA_real_,
         .corr12    = NA_real_,   # Zou correlation \u03c1(\u03c6\u2081, \u03c6\u2082)
+        # [0.31.38] OPEN-17: which handler served the method, when a registry
+        # dispatched it. NA when the method was served directly.
+        .method_impl = NA_character_,
         .p_value   = NA_real_,
         .ci_lower  = NA_real_,
         .ci_upper  = NA_real_,
