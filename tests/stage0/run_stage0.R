@@ -1,4 +1,5 @@
 #!/usr/bin/env Rscript
+# SHIP-STAMP: 20260812-r4
 # ═══════════════════════════════════════════════════════════════════════════
 # run_stage0.R — Stage 0 entry point (deployment version)
 #
@@ -77,6 +78,7 @@ source(file.path(HERE, "truth_registry.R"))
 source(file.path(HERE, "stage0_reference.R"))
 source(file.path(HERE, "stage0_assertions.R"))
 source(file.path(HERE, "stage0_se_assertions.R"))
+source(file.path(HERE, "stage0_test_assertions.R"))
 source(file.path(HERE, "stage0_xfail.R"))
 
 # ── apply the expected-failure register BEFORE summarising ─────────────────

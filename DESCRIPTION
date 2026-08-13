@@ -2,8 +2,8 @@ Package: corrInfer
 Type: Package
 Title: Statistical Inference for Correlation Coefficients Across
         Variable Types
-Version: 0.31.39
-Date: 2026-08-09
+Version: 0.31.41
+Date: 2026-08-12
 Authors@R: person(
     given   = "Chris",
     family  = "Patterson",
@@ -22,6 +22,36 @@ Imports: stats, utils, methods
 Suggests: generics, digest, testthat (>= 3.0.0), knitr, rmarkdown
 URL: https://github.com/chrisp-igc/corrInfer
 BugReports: https://github.com/chrisp-igc/corrInfer/issues
+Collate:
+    '00_corrInfer_package.R'
+    '01_corrInfer_core.R'
+    '01b_corrInfer_failure.R'
+    '02_corrInfer_inference.R'
+    '02b_corrInfer_power.R'
+    '03_corrInfer_cramers_v.R'
+    '03_corrInfer_gk.R'
+    '03_corrInfer_kappa.R'
+    '03_corrInfer_mcc.R'
+    '03_corrInfer_tetrachoric.R'
+    '04_corrInfer_somers.R'
+    '04_corrInfer_spearman.R'
+    '04_corrInfer_tau.R'
+    '04b_corrInfer_multicompare.R'
+    '05_corrInfer_eta.R'
+    '05_corrInfer_partial.R'
+    '05_corrInfer_pearson.R'
+    '06_corrInfer_biserial.R'
+    '06_corrInfer_polychoric.R'
+    '06_corrInfer_polyserial.R'
+    '07_corrInfer_ccc.R'
+    '07_corrInfer_dcor.R'
+    '07_corrInfer_icc.R'
+    '07_corrInfer_survival.R'
+    '08_corrInfer_compare.R'
+    '08_corrInfer_profile.R'
+    '09_corrInfer_dispatch.R'
+    '09b_corrInfer_assumptions.R'
+    'corrInfer_zzz.R'
 NeedsCompilation: no
 Packaged: 2026-06-25 03:28:50 UTC; root
 Author: Chris Patterson [aut, cre] (University of Southern California, Imaging

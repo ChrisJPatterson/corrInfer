@@ -1,4 +1,5 @@
 # Title:  corrInfer \u2014 Cram\u00e9r's V (nominal \u00d7 nominal)
+# SHIP-STAMP: 20260812-r4
 # Session: 2.1
 # Author: Chris Patterson
 # Institution: University of Southern California, Imaging Genomics Center (IGC)
@@ -709,98 +710,9 @@ size.corr_fit <- function(x, power = 0.80, r0 = 0, r1 = NULL, alpha = NULL,
 #' on the logit scale is also available for H\u2080: V = V\u2080 with V\u2080 > 0.
 #'
 #' @export
-test.corr_fit <- function(x, null = 0,
-                           ha = c("two-sided","greater","less"), ...) {
-    ha <- match.arg(ha)
-    if (is.na(x$.estimate %||% NA_real_))
-        stop("test(): estimate is NA.", call. = FALSE)
+# test.corr_fit moved to R/02_corrInfer_inference.R at 0.31.40 (was the
+# live definition of three; see the header there). Do not re-add it here.
 
-    # -- Cram\u00e9r's V: logit Wald or chi\u00b2 ---------------------------------------
-    if (identical(x$.measure, "cramers_v")) {
-        V    <- x$.estimate
-        null <- max(0, min(1, null))
-
-        if (null == 0) {
-            # Standard chi\u00b2 test for independence
-            chi2_obs <- x$.chi2_pop * x$.n_eff
-            df_chi   <- x$.df_chi
-            p        <- switch(ha,
-                "two-sided" = pchisq(chi2_obs, df_chi, lower.tail = FALSE),
-                "greater"   = pchisq(chi2_obs, df_chi, lower.tail = FALSE),
-                "less"      = pchisq(chi2_obs, df_chi, lower.tail = TRUE))
-            z_stat   <- sqrt(chi2_obs)   # sign-less; chi\u00b2 is always positive
-            se_used  <- x$.se
-            scale    <- "chi2"
-        } else {
-            # Logit Wald test for H\u2080: V = V\u2080, V\u2080 \u2208 (0,1)
-            if (!is.na(x$.z_se) && x$.z_se > 0 &&
-                V > .Machine$double.eps && V < 1 - .Machine$double.eps &&
-                null > .Machine$double.eps && null < 1 - .Machine$double.eps) {
-                z_stat  <- (log(V/(1-V)) - log(null/(1-null))) / x$.z_se
-                se_used <- x$.z_se
-                scale   <- "logit"
-            } else if (!is.na(x$.se) && x$.se > 0) {
-                z_stat  <- (V - null) / x$.se
-                se_used <- x$.se
-                scale   <- "original"
-            } else {
-                stop("test(): no SE available for V > 0 null.", call. = FALSE)
-            }
-            p <- switch(ha,
-                "two-sided" = 2 * pnorm(-abs(z_stat)),
-                "greater"   = pnorm(z_stat, lower.tail = FALSE),
-                "less"      = pnorm(z_stat, lower.tail = TRUE))
-        }
-
-        return(structure(list(
-            estimate  = V, null = null, statistic = z_stat,
-            se        = se_used, scale = scale, p_value = p, ha = ha,
-            measure   = x$.measure, estimand = x$.estimand,
-            method    = x$.method, n = x$.n, n_eff = x$.n_eff
-        ), class = "corr_test"))
-    }
-
-    # -- All other measures: delegate to corrInfer_inference.R version ---------
-    # Measures bounded [0,1] store logit SE in .z_se, NOT Fisher z SE.
-    # They must use the original-scale Wald test (tau/SE), not atanh.
-    BOUNDED_01 <- c("gk_lambda","gk_tau","theil_u")
-    is_bounded_01 <- x$.measure %in% BOUNDED_01
-
-    if (abs(null) >= 1 && !is_bounded_01)
-        stop("test(): null must be strictly inside (-1, 1).", call. = FALSE)
-
-    has_z  <- !is.na(x$.z_se) && x$.z_se > 0
-    has_se <- !is.na(x$.se)   && x$.se   > 0
-    is_boot <- isTRUE(x$.method == "bootstrap")
-
-    # For [0,1]-bounded measures, .z_se is logit SE \u2014 do NOT use atanh.
-    # Use original-scale Wald statistic instead.
-    if (has_z && abs(x$.estimate) < 1 - .Machine$double.eps^0.5
-        && !is_bounded_01) {
-        z_stat  <- (atanh(x$.estimate) - atanh(null)) / x$.z_se
-        se_used <- x$.z_se
-        scale   <- "Fisher z"
-    } else if (has_se) {
-        z_stat  <- (x$.estimate - null) / x$.se
-        se_used <- x$.se
-        scale   <- if (is_boot) "bootstrap SD" else "original"
-    } else {
-        stop("test(): no SE available. Refit with method = 'delta', 'Hawkins', or 'bootstrap'.",
-             call. = FALSE)
-    }
-
-    p <- switch(ha,
-        "two-sided" = 2 * pnorm(-abs(z_stat)),
-        "greater"   = pnorm(z_stat, lower.tail = FALSE),
-        "less"      = pnorm(z_stat, lower.tail = TRUE))
-
-    structure(list(
-        estimate  = x$.estimate, null = null, statistic = z_stat,
-        se        = se_used, scale = scale, p_value = p, ha = ha,
-        measure   = x$.measure, estimand = x$.estimand,
-        method    = x$.method, n = x$.n, n_eff = x$.n_eff
-    ), class = "corr_test")
-}
 
 ## == #4c  print.corr_fit override for cramers_v SE label ======================
 

@@ -1,4 +1,5 @@
 # Title:  corrInfer \u2014 Inference Layer (ci, test, summary improvements)
+# SHIP-STAMP: 20260812-r4
 # Session: 1.3
 # Author: Chris Patterson
 # Institution: University of Southern California, Imaging Genomics Center (IGC)
@@ -322,72 +323,134 @@ ci.corr_fit <- function(x, level = 0.95,
 #' @param ...  Further arguments (unused; for S3 dispatch compatibility)
 #' @return A \code{corr_test} object
 #' @export
+# ═══════════════════════════════════════════════════════════════════════════
+# test.corr_fit — THE single definition. [0.31.40]
+#
+# Before 0.31.40 there were THREE, at 01_corrInfer_core.R:919,
+# 02_corrInfer_inference.R:325 and 03_corrInfer_cramers_v.R:712. There is no
+# Collate: field, so R sourced R/ alphabetically and the 03 copy silently won.
+# Adding a file that sorts after 03 with an older copy would have reverted
+# every measure with no error anywhere.
+#
+# THEY WERE NOT A NESTED CHAIN. Measured on identical fitted objects, ten of
+# fourteen measures agreed exactly across all three; four did not, and the
+# two live-capable definitions are each wrong where the other is right:
+#
+#   [0,1] measures whose null is 0   (cramers_v, gk_lambda, gk_tau, theil_u)
+#       02 computes (logit(V) - logit(0))/z_se. logit(0) = -Inf, so the
+#       statistic is +Inf and the p-value is EXACTLY 0.0 -- at precisely the
+#       null Stage P must certify. 03 is correct (chi2 / original-scale).
+#
+#   [0,1] measures whose null is 0.5 (auc_delong, harrell_c, uno_c)
+#       these declare .z_transform = "logit" with a non-NA .z_se and are NOT
+#       in 03's BOUNDED_01 literal, so 03 takes the atanh branch: an atanh
+#       numerator over a LOGIT denominator. harrell_c at null=0.5 gives
+#       p = 7.06e-02 where the scale-consistent logit statistic gives
+#       5.83e-07. Five orders of magnitude, in the anti-conservative
+#       direction. 02 is correct here. See OPEN-22.
+#
+# THIS COMMIT IS A PURE REFACTOR. The 03 body is preserved verbatim so that
+# every p-value the package produced before it produces after -- the merge
+# and the correctness fix are deliberately not in the same commit, or a
+# numeric difference would have two candidate causes. OPEN-22 (the logit
+# scale mismatch) and OPEN-23 (Pearson's null distribution) carry the fixes.
+#
+# BOUNDED_01 below is a hardcoded three-name literal, the same drift-prone
+# pattern already removed from the manifest. eta and eta_sq are [0,1] and
+# declare logit but are absent from it; they escape only because their .z_se
+# is NA. That is luck, not design. OPEN-22 covers deriving the set.
+# ═══════════════════════════════════════════════════════════════════════════
+
 test.corr_fit <- function(x, null = 0,
-                          ha = c("two-sided", "greater", "less"), ...) {
-    .check_corr_fit(x, "test()")
+                           ha = c("two-sided","greater","less"), ...) {
     ha <- match.arg(ha)
+    if (is.na(x$.estimate %||% NA_real_))
+        stop("test(): estimate is NA.", call. = FALSE)
 
-    if (is.na(x$.estimate))
-        stop("test(): estimate is NA; cannot test degenerate fit.", call. = FALSE)
+    # -- Cram\u00e9r's V: logit Wald or chi\u00b2 ---------------------------------------
+    if (identical(x$.measure, "cramers_v")) {
+        V    <- x$.estimate
+        null <- max(0, min(1, null))
 
-    if (abs(null) >= 1)
+        if (null == 0) {
+            # Standard chi\u00b2 test for independence
+            chi2_obs <- x$.chi2_pop * x$.n_eff
+            df_chi   <- x$.df_chi
+            p        <- switch(ha,
+                "two-sided" = pchisq(chi2_obs, df_chi, lower.tail = FALSE),
+                "greater"   = pchisq(chi2_obs, df_chi, lower.tail = FALSE),
+                "less"      = pchisq(chi2_obs, df_chi, lower.tail = TRUE))
+            z_stat   <- sqrt(chi2_obs)   # sign-less; chi\u00b2 is always positive
+            se_used  <- x$.se
+            scale    <- "chi2"
+        } else {
+            # Logit Wald test for H\u2080: V = V\u2080, V\u2080 \u2208 (0,1)
+            if (!is.na(x$.z_se) && x$.z_se > 0 &&
+                V > .Machine$double.eps && V < 1 - .Machine$double.eps &&
+                null > .Machine$double.eps && null < 1 - .Machine$double.eps) {
+                z_stat  <- (log(V/(1-V)) - log(null/(1-null))) / x$.z_se
+                se_used <- x$.z_se
+                scale   <- "logit"
+            } else if (!is.na(x$.se) && x$.se > 0) {
+                z_stat  <- (V - null) / x$.se
+                se_used <- x$.se
+                scale   <- "original"
+            } else {
+                stop("test(): no SE available for V > 0 null.", call. = FALSE)
+            }
+            p <- switch(ha,
+                "two-sided" = 2 * pnorm(-abs(z_stat)),
+                "greater"   = pnorm(z_stat, lower.tail = FALSE),
+                "less"      = pnorm(z_stat, lower.tail = TRUE))
+        }
+
+        return(structure(list(
+            estimate  = V, null = null, statistic = z_stat,
+            se        = se_used, scale = scale, p_value = p, ha = ha,
+            measure   = x$.measure, estimand = x$.estimand,
+            method    = x$.method, n = x$.n, n_eff = x$.n_eff
+        ), class = "corr_test"))
+    }
+
+    # -- All other measures: delegate to corrInfer_inference.R version ---------
+    # Measures bounded [0,1] store logit SE in .z_se, NOT Fisher z SE.
+    # They must use the original-scale Wald test (tau/SE), not atanh.
+    BOUNDED_01 <- c("gk_lambda","gk_tau","theil_u")
+    is_bounded_01 <- x$.measure %in% BOUNDED_01
+
+    if (abs(null) >= 1 && !is_bounded_01)
         stop("test(): null must be strictly inside (-1, 1).", call. = FALSE)
 
     has_z  <- !is.na(x$.z_se) && x$.z_se > 0
     has_se <- !is.na(x$.se)   && x$.se   > 0
     is_boot <- isTRUE(x$.method == "bootstrap")
 
-    # -- Choose statistic ------------------------------------------------------
-    zt <- x$.z_transform %||% if (has_z) "atanh" else "none"
-    eps <- .Machine$double.eps^0.5
-
-    if (zt == "atanh" && has_z && abs(x$.estimate) < 1 - eps) {
+    # For [0,1]-bounded measures, .z_se is logit SE \u2014 do NOT use atanh.
+    # Use original-scale Wald statistic instead.
+    if (has_z && abs(x$.estimate) < 1 - .Machine$double.eps^0.5
+        && !is_bounded_01) {
         z_stat  <- (atanh(x$.estimate) - atanh(null)) / x$.z_se
         se_used <- x$.z_se
         scale   <- "Fisher z"
-    } else if (zt == "logit" && has_z &&
-               x$.estimate > eps && x$.estimate < 1 - eps) {
-        z_stat  <- (log(x$.estimate/(1-x$.estimate)) -
-                    log(null/(1-null))) / x$.z_se
-        se_used <- x$.z_se
-        scale   <- "logit"
     } else if (has_se) {
         z_stat  <- (x$.estimate - null) / x$.se
         se_used <- x$.se
         scale   <- if (is_boot) "bootstrap SD" else "original"
-        if (is_boot && null != 0)
-            warning(
-                "test(): bootstrap fit; p-value uses Gaussian approximation ",
-                "of bootstrap distribution. May be anti-conservative for small n.",
-                call. = FALSE
-            )
     } else {
-        stop(
-            "test(): no SE available.\n",
-            "  Refit with method = 'delta'/'delta_quad', 'Hawkins', or 'bootstrap'.",
-            call. = FALSE
-        )
+        stop("test(): no SE available. Refit with method = 'delta', 'Hawkins', or 'bootstrap'.",
+             call. = FALSE)
     }
 
     p <- switch(ha,
         "two-sided" = 2 * pnorm(-abs(z_stat)),
-        "greater"   = pnorm(z_stat,  lower.tail = FALSE),
-        "less"      = pnorm(z_stat,  lower.tail = TRUE)
-    )
+        "greater"   = pnorm(z_stat, lower.tail = FALSE),
+        "less"      = pnorm(z_stat, lower.tail = TRUE))
 
     structure(list(
-        estimate  = x$.estimate,
-        null      = null,
-        statistic = z_stat,
-        se        = se_used,
-        scale     = scale,
-        p_value   = p,
-        ha        = ha,
-        measure   = x$.measure,
-        estimand  = x$.estimand,
-        method    = x$.method,
-        n         = x$.n,
-        n_eff     = x$.n_eff
+        estimate  = x$.estimate, null = null, statistic = z_stat,
+        se        = se_used, scale = scale, p_value = p, ha = ha,
+        measure   = x$.measure, estimand = x$.estimand,
+        method    = x$.method, n = x$.n, n_eff = x$.n_eff
     ), class = "corr_test")
 }
 

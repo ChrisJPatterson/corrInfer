@@ -1,4 +1,5 @@
 # ═══════════════════════════════════════════════════════════════════════════
+# SHIP-STAMP: 20260812-r4
 # stage0_xfail.R — the expected-failure register
 #
 # WHAT THIS IS FOR
@@ -58,6 +59,33 @@
 .S0_DRIFT_TOL <- 1e-3
 
 S0_XFAIL <- list(
+
+  # ── OPEN-22 · test() divides an atanh numerator by a logit SE ─────────────
+  "TEST-NULL05-SCALE-LOGIT-HARRELL" = list(
+    reason    = paste("harrell_c, uno_c and auc_delong declare",
+                      ".z_transform = 'logit' and store genuine logit",
+                      "arithmetic in .z_se: for harrell_c, .se/(p(1-p))",
+                      "reproduces .z_se to twelve digits (ratio",
+                      "1.000000000000) while the atanh derivative is off by",
+                      "a factor of 2.58. test() nevertheless forms an atanh",
+                      "numerator over that logit denominator, because the",
+                      "branch is gated on BOUNDED_01, a hardcoded literal",
+                      "c('gk_lambda','gk_tau','theil_u') that omits them.",
+                      "MEASURED at null=0.5, the natural null for a",
+                      "concordance measure: p = 7.06e-02 where the",
+                      "scale-consistent logit statistic gives 5.83e-07 --",
+                      "five orders of magnitude, in the anti-conservative",
+                      "direction, so a real effect is reported as null.",
+                      "NOT FIXED IN 0.31.40 because that version is a pure",
+                      "refactor: three definitions of test.corr_fit became",
+                      "one, proven bit-identical over 153 cells. Merging and",
+                      "correcting in one commit would leave any numeric",
+                      "difference with two candidate causes. The fix also",
+                      "needs BOUNDED_01 derived from .z_transform and the",
+                      "estimand bounds rather than enumerated -- eta and",
+                      "eta_sq are [0,1], declare logit, and escape only",
+                      "because their .z_se is NA."),
+    open_item = "OPEN-22", observed = 0, since = "0.31.40"),
 
   # SE-ID-DCOR was removed at 0.31.28. Its ratio was never a clean factor
   # (0.3423 at estimate 0.5204, 0.3805 at 0.614) and that was the clue: the

@@ -1,4 +1,5 @@
 # Title:  corrInfer \u2014 Core Infrastructure
+# SHIP-STAMP: 20260812-r4
 # Session: 1.1
 # Author: Chris Patterson
 # Institution: University of Southern California, Imaging Genomics Center (IGC)
@@ -916,40 +917,11 @@ ci.corr_fit <- function(x, level = 0.95, method = NULL, ...) {
 }
 
 #' @export
-test.corr_fit <- function(x, null = 0, ha = c("two-sided","greater","less"), ...) {
-    ha <- match.arg(ha)
+# test.corr_fit removed at 0.31.40 -- this was the oldest of three copies
+# and was dead code (R sourced R/ alphabetically, so 03 won). It applied
+# atanh over a logit .z_se for every [0,1] measure. Single definition now
+# lives in R/02_corrInfer_inference.R.
 
-    # -- Choose test statistic -------------------------------------------------
-    if (!is.na(x$.z_se) && x$.z_se > 0) {
-        # Wald test on Fisher z scale (preferred)
-        z_stat <- (atanh(x$.estimate) - atanh(null)) / x$.z_se
-        scale  <- "Fisher z"
-    } else if (!is.na(x$.se) && x$.se > 0) {
-        z_stat <- (x$.estimate - null) / x$.se
-        scale  <- "original"
-    } else {
-        stop("test.corr_fit: no SE available for hypothesis test.", call. = FALSE)
-    }
-
-    p <- switch(ha,
-        "two-sided" = 2 * pnorm(-abs(z_stat)),
-        "greater"   = pnorm(z_stat, lower.tail = FALSE),
-        "less"      = pnorm(z_stat)
-    )
-
-    structure(list(
-        estimate  = x$.estimate,
-        null      = null,
-        statistic = z_stat,
-        scale     = scale,
-        p_value   = p,
-        ha        = ha,
-        measure   = x$.measure,
-        estimand  = x$.estimand,
-        method    = x$.method,
-        n         = x$.n
-    ), class = "corr_test")
-}
 
 
 ## == #9  S3 methods: power / size =============================================

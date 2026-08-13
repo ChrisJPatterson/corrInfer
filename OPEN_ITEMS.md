@@ -1847,3 +1847,128 @@ methods (`Fisher_z`, `bootstrap`, `jackknife`; `auto` resolves to `Fisher_z`),
 and per OPEN-20 the transform axis is inert for `Fisher_z`. So its true
 support is 3 methods x 1 live transform, against 6 strata the manifest
 currently enumerates.
+
+### OPEN-22 · `test()` divides an atanh numerator by a logit SE
+
+`auc_delong`, `harrell_c` and `uno_c` declare `.z_transform = "logit"` and
+store genuine logit arithmetic in `.z_se`. Verified by the delta identity
+Stage 0 already uses: for `harrell_c`, `.se / (p(1-p))` reproduces `.z_se`
+to twelve digits (ratio `1.000000000000`), while `.se / (1-p^2)` is off by a
+factor of 2.58. So the stored SE is unambiguously on the logit scale.
+
+`test.corr_fit` nevertheless forms `(atanh(estimate) - atanh(null)) / .z_se`
+for them, because the original-scale branch is gated on a hardcoded literal:
+
+```r
+BOUNDED_01 <- c("gk_lambda", "gk_tau", "theil_u")
+```
+
+Measured at `null = 0.5`, the natural null for a concordance measure and the
+one at which `logit(0.5) = 0` exactly, so the transform is well behaved:
+
+| measure | live (atanh over logit SE) | scale-consistent logit |
+|---|---|---|
+| `harrell_c` | 7.06e-02 | 5.83e-07 |
+| `uno_c` | 6.27e-02 | 2.87e-07 |
+| `auc_delong` | 7.38e-01 | 2.97e-01 |
+
+Five orders of magnitude on two of three, **in the anti-conservative
+direction**: a real effect is reported as null. `harrell_c` crosses 0.05.
+
+Not fixed at 0.31.40 because that version is a pure refactor (three
+definitions of `test.corr_fit` became one, proven bit-identical over 153
+cells); merging and correcting in one commit would leave any numeric
+difference with two candidate causes.
+
+**The fix is not "add three names to the list."** `BOUNDED_01` is the same
+drift-prone hardcoded grid the manifest already eliminated. `eta` and
+`eta_sq` are [0,1], declare `logit`, and are absent from it too -- they
+escape only because their `.z_se` is `NA`. That is luck. The branch should
+dispatch on `.z_transform` and the estimand's bounds, derived, with the
+`null = 0` divergence handled explicitly rather than avoided by omission
+(see the register entry for what happens when it is not).
+
+Registered as `TEST-NULL05-SCALE-LOGIT-HARRELL` in `stage0_xfail.R`, failing
+at 0.31.40. Fixing it must also decide the `null = 0` case for measures whose
+`logit` diverges there -- the reason the naive dispatch is wrong.
+
+### OPEN-23 · Pearson's null test uses a Wald z on Fisher z, not Student's t
+
+`test()` on a `pearson` fit computes `atanh(r) * sqrt(n-3)` and refers it to
+`pnorm`. The standard test of `H0: rho = 0` is `t = r * sqrt((n-2)/(1-r^2))`
+on `n-2` degrees of freedom. Measured against `cor.test`:
+
+| n | r | `test()` | `cor.test` | ratio |
+|---|---|---|---|---|
+| 10 | 0.541 | 1.088e-01 | 1.061e-01 | 1.0 |
+| 30 | 0.862 | 1.458e-11 | 9.765e-10 | 67 |
+| 200 | 0.777 | 5.113e-48 | 1.240e-41 | 2.4e6 |
+| 500 | 0.804 | 3.057e-135 | 1.426e-114 | 4.7e20 |
+
+`test()` is bit-identical to the hand-computed Wald-z construction
+(`|log10(p/p_wald)|` ~ 1e-14, floating point only). The defect **grows with
+n**, which matters because Stage P's anchor screen is the large-n tier.
+
+Approved direction: change it outright rather than adding an option. Wald is
+a defect here, not a alternative convention.
+
+Consolidation groundwork is in place -- there is now one `test.corr_fit` and
+a `Collate:` field -- but the null distribution is still `pnorm` everywhere
+except Cramer's V. The general form needs a `.null_dist` field and a `.df`
+slot: `pnorm` (Wald), `pt` (Pearson, `df = n-2`), `pchisq` (Cramer's V,
+`.df_chi` exists already), `pf` (`eta_sq`).
+
+Note this changes p-values already produced by Stage P. It does not change
+any confidence interval: `ci()` does not route through `test()`.
+
+### OPEN-24 · Load order silently substitutes one measure's power formula for another's
+
+`power.corr_fit` has ten definitions across `R/`. The package uses a decorator
+pattern for method extensions -- a top-level block captures the previous
+definition (`.power_corr_fit_pre_icc <- power.corr_fit`), handles its own
+measure, delegates the rest -- and `print.corr_fit` uses it correctly across
+eleven files. `power.corr_fit` does not: six of its ten definitions are plain
+top-level assignments that destroy everything before them.
+
+Dead, in `Collate` order: `01_corrInfer_core.R:944`, `02b_corrInfer_power.R:189`
+(the file NAMED for power), `03_corrInfer_cramers_v.R:549`,
+`04_corrInfer_somers.R:819`, `04_corrInfer_spearman.R:532` (5669 characters,
+the largest power implementation in the package), and `04_corrInfer_tau.R:444`
+-- clobbered by `04_corrInfer_tau.R:1457`, in the same file. Surviving chain:
+tau base, then eta -> pearson -> icc decorators.
+
+Measured at `n = 200, r0 = 0, r1 = 0.3`:
+
+| measure | power | reported `variance_src` |
+|---|---|---|
+| `pearson` | 0.99144536 | `Fisher_z` |
+| **`spearman`** | **0.99144536** | `Fisher_z_approx` |
+| **`mcc`** | **0.99144536** | **`exact`** |
+| `tau_b` | 0.99996302 | `Fisher_z_tau_b` |
+| `cramers_v` | 0.99945491 | `chi2_ncp` |
+| unadjusted Fisher z, by hand | **0.99144536** | — |
+
+`spearman` is bit-identical to `pearson` and to the hand-computed naive Fisher
+z. The Bonett-Wright rank inflation is dropped; the correct value is
+`0.9880772`. Power is OVERSTATED, so studies are under-sized. `mcc` returns the
+same number while reporting `variance_src = "exact"` -- the label names
+arithmetic that did not run, the same defect class as OPEN-17.
+
+`size.corr_fit` has the identical structure: 6 of 10 destroyed.
+
+**Blocks P.1.F.** Certifying power today would certify Pearson's formula
+wearing four different labels, and the provenance field would record the
+labels. `somers_d` is also affected and not yet measured.
+
+The fix is to convert the measure-specific implementations to decorators, in
+the pattern `print.corr_fit` already uses, and to delete the superseded ones
+rather than leave them looking live. `Collate:` (0.31.40) froze the current
+winners, so nothing will shift underneath the fix.
+
+*Found while verifying an unrelated claim -- that `ci()` does not route through
+`test()`. The grep that confirmed it also showed three `ci.corr_fit`
+definitions, which led to a full scan: 35 definitions are destroyed by load
+order across 15 generics. Most are harmless superseded generations
+(`tidy.corr_fit` loses ten of eleven, but the survivor is general and emits
+measure-specific columns for every measure; `ci.corr_fit` loses two of three
+and the survivor is correct). OPEN-24 is the one confirmed live defect.*

@@ -86,3 +86,14 @@ PAIRED-HAWKINS-REGISTRY	<compare>	dispatch	registry	20	0.5	identity	every measur
 PAIRED-HAWKINS-DISPATCH	pearson	dispatch	xy_se	1	1e-12	identity	compare(design='paired', method='Hawkins') must reach the registered handler	NA	NA	NA	NA	pending
 PAIRED-HAWKINS-REPORTS-METHOD	pearson	dispatch	xy_se	1	1e-12	identity	compare(paired, Hawkins) must REPORT 'Hawkins', not the handler's own name	NA	NA	NA	NA	pending
 PAIRED-HAWKINS-KEEPS-IMPL	pearson	dispatch	xy_se	1	1e-12	identity	compare(paired, Hawkins) must record the serving handler in .method_impl	NA	NA	NA	NA	pending
+TEST-NULL0-NONZERO-CRAMERS-V	cramers_v	p_value	tab_3x3_a	1	1e-12	identity	p-value at null=0 must be > 0; logit(0)=-Inf gives exactly 0	NA	NA	NA	NA	pending
+TEST-NULL0-NONZERO-GK-LAMBDA	gk_lambda	p_value	tab_3x3_a	1	1e-12	identity	p-value at null=0 must be > 0; logit(0)=-Inf gives exactly 0	NA	NA	NA	NA	pending
+TEST-NULL0-NONZERO-GK-TAU	gk_tau	p_value	tab_3x3_a	1	1e-12	identity	p-value at null=0 must be > 0; logit(0)=-Inf gives exactly 0	NA	NA	NA	NA	pending
+TEST-NULL0-NONZERO-THEIL-U	theil_u	p_value	tab_3x3_a	1	1e-12	identity	p-value at null=0 must be > 0; logit(0)=-Inf gives exactly 0	NA	NA	NA	NA	pending
+TEST-NULL0-SCALE-CHI2-CRAMERS-V	cramers_v	scale	tab_3x3_a	1	1e-12	identity	test(cramers_v, null=0) reports scale 'chi2' (pchisq branch)	NA	NA	NA	NA	pending
+F21-SERIES-C3.5-Z0.4	pearson	hyp2f1	f21_grid	1.03196631971487	1e-12	independent	scipy.special.hyp2f1(0.5, 0.5, 3.5, 0.4)	NA	NA	NA	NA	pending
+F21-SERIES-C9.5-Z0.8	pearson	hyp2f1	f21_grid	1.02318730211504	1e-12	independent	scipy.special.hyp2f1(0.5, 0.5, 9.5, 0.8)	NA	NA	NA	NA	pending
+F21-SERIES-C29.5-Z0.95	pearson	hyp2f1	f21_grid	1.00835248152306	1e-12	independent	scipy.special.hyp2f1(0.5, 0.5, 29.5, 0.95)	NA	NA	NA	NA	pending
+F21-SERIES-C199.5-Z0.6	pearson	hyp2f1	f21_grid	1.00075442681192	1e-12	independent	scipy.special.hyp2f1(0.5, 0.5, 199.5, 0.6)	NA	NA	NA	NA	pending
+EXACT-CDF-NULL-EQ-STUDENT-T	pearson	p_value	xy_se	1	1e-12	identity	exact CDF at rho=0 equals pt(r*sqrt((n-2)/(1-r^2)), n-2)	NA	NA	NA	NA	pending
+EXACT-CI-NOT-WALD	pearson	ci	xy_se	1	1e-12	identity	exact interval is asymmetric; Wald rebuild must differ	NA	NA	NA	NA	pending

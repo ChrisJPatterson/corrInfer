@@ -1,4 +1,5 @@
 # Title:  corrInfer \u2014 Pearson's r Full Framework (Session 2.14)
+# SHIP-STAMP: 20260812-r6
 # Session: 2.14
 # Author: Chris Patterson
 # Institution: University of Southern California, Imaging Genomics Center (IGC)
@@ -226,9 +227,83 @@
 #' @param w     Optional positive weight vector (IPW / survey weights)
 #' @return A \code{corr_fit} object with measure = "pearson"
 #' @export
+
+# ═══════════════════════════════════════════════════════════════════════════
+# EXACT interval for the Pearson correlation.  [0.31.41]
+#
+# Fisher (1915): the sampling density of r given rho involves 2F1(1/2,1/2;
+# n-1/2; (1+rho*r)/2). The interval inverts the exact CDF rather than
+# approximating it, so it is not asymptotic in n.
+#
+# NO DEPENDENCY. The general case needs hypergeo (which pulls elliptic +
+# deSolve + MASS, and LONI's R hardcodes /usr/bin/gcc, which does not exist
+# there), but this is the SPECIAL case a = b = 1/2, c = n-1/2 >= 3.5,
+# z = (1+rho*r)/2 in [0,1). The term ratio is
+# ((a+k)(b+k))/((c+k)(1+k))*z, so with c large the series converges
+# geometrically in z and faster still in k.
+#
+# VALIDATED, three independent ways, before adoption:
+#   * against scipy.special.hyp2f1 over c in [3.5, 199.5] x z up to 0.999:
+#     worst relative error 5.5e-13
+#   * against hypergeo 1.2.14: full intervals agree to 1.1e-16 or exactly 0
+#   * the exact CDF equals pt(df = n-2) at rho = 0 to ~1e-16, and matches
+#     Monte Carlo at 200,000 draws with every z-score below 1.5
+# ═══════════════════════════════════════════════════════════════════════════
+
+#' @noRd
+.f21_half <- function(cc, z, tol = 1e-15, kmax = 20000L) {
+    # Vectorised in z: integrate() supplies a vector of abscissae, and a
+    # scalar-only version fails only INSIDE integrate(), not on its own.
+    term <- rep(1, length(z));  s <- rep(1, length(z));  k <- 0L
+    while (k < kmax) {
+        term <- term * ((0.5 + k) * (0.5 + k)) / ((cc + k) * (1 + k)) * z
+        s <- s + term;  k <- k + 1L
+        if (all(abs(term) < tol * abs(s))) break
+    }
+    s
+}
+
+#' @noRd
+.dpearson_exact <- function(r, rho, n) {
+    out <- numeric(length(r));  ok <- abs(r) < 1
+    if (!any(ok)) return(out)
+    r0 <- r[ok]
+    lg <- log(n - 2) + lgamma(n - 1) + ((n - 1)/2) * log1p(-rho^2) +
+          ((n - 4)/2) * log1p(-r0^2) -
+          (0.5 * log(2*pi) + lgamma(n - 0.5) + (n - 1.5) * log1p(-rho * r0))
+    out[ok] <- exp(lg) * .f21_half(n - 0.5, (1 + rho * r0)/2)
+    out
+}
+
+#' @noRd
+.ppearson_exact <- function(q, rho, n) {
+    # ALWAYS integrate the tail that EXCLUDES the mode. The density
+    # concentrates near r = rho and becomes a boundary spike as |rho| -> 1; a
+    # fixed lower = -1 range steps over it and returns 0 where the answer is
+    # 1. Observed at rho = -0.999999, q = 0.8. integrate() reports no error
+    # and a plausible number, so the failure is silent.
+    if (q <= -1) return(0);  if (q >= 1) return(1)
+    f <- function(u) .dpearson_exact(u, rho, n)
+    if (q > rho) 1 - integrate(f, q, 1, rel.tol = 1e-11, subdivisions = 2000L)$value
+    else             integrate(f, -1, q, rel.tol = 1e-11, subdivisions = 2000L)$value
+}
+
+#' @noRd
+.ci_pearson_exact <- function(r, n, alpha = 0.05) {
+    if (!is.finite(r) || n < 5L) return(c(NA_real_, NA_real_))
+    B <- 0.999999
+    lo <- if (r <= -1 + 1e-9) -1 else tryCatch(
+        uniroot(function(p) .ppearson_exact(r, p, n) - (1 - alpha/2),
+                c(-B, B), tol = 1e-10)$root, error = function(e) NA_real_)
+    hi <- if (r >= 1 - 1e-9) 1 else tryCatch(
+        uniroot(function(p) .ppearson_exact(r, p, n) - (alpha/2),
+                c(-B, B), tol = 1e-10)$root, error = function(e) NA_real_)
+    c(lo, hi)
+}
+
 corr_pearson <- function(x, y=NULL, data=NULL, alpha=0.05,
                           ha=c("two-sided","greater","less"), w=NULL,
-                          method = c("auto","Fisher_z","bootstrap","jackknife"),
+                          method = c("auto","Fisher_z","exact","bootstrap","jackknife"),
                           n_boot = 500L,
                          test_assumptions  = FALSE,
                          alpha_assumptions = 0.05) {
@@ -288,12 +363,35 @@ corr_pearson <- function(x, y=NULL, data=NULL, alpha=0.05,
     # keeps the analytic one with the jackknife SE.
     if (!is.null(boot_ci)) { ci_lower <- boot_ci[1];  ci_upper <- boot_ci[2] }
 
+    # EXACT replaces the interval and the p-value, and NOT the SE. There is no
+    # standard error that reproduces an exact interval -- it is asymmetric by
+    # construction -- so .se and .z_se keep their analytic values and
+    # .ci_method records that the interval is not Wald-derivable from them.
+    # Faking a z_se here would recreate OPEN-22 exactly: a stored SE on one
+    # scale and an interval on another.
+    ci_method <- if (identical(method, "exact")) "exact" else "wald_z"
+    if (identical(method, "exact") && !is.na(r)) {
+        ex <- .ci_pearson_exact(r, inp$n, alpha)
+        ci_lower <- ex[1];  ci_upper <- ex[2]
+        p_value <- if (!is.finite(r)) NA_real_ else {
+            lo <- .ppearson_exact(r, 0, inp$n)
+            switch(ha, "two-sided" = 2 * min(lo, 1 - lo),
+                       "greater"   = 1 - lo,
+                       "less"      = lo)
+        }
+    }
+
 
     fit <- new_corr_fit(
         .estimate  = r,
         .measure   = "pearson",
         .estimand  = "r",
-        .method    = if (method %in% c("bootstrap","jackknife")) method else "Fisher_z",
+        # [0.31.41] "exact" MUST appear here. The previous form reported any
+        # method outside the resampling pair as "Fisher_z", so a new method
+        # would have run and been recorded under another method's name --
+        # OPEN-17's defect class, one line from recurring.
+        .method    = if (method %in% c("bootstrap","jackknife","exact")) method else "Fisher_z",
+        .ci_method = ci_method,
         .n_boot    = if (identical(method,"bootstrap")) as.integer(n_boot) else NA_integer_,
         .n_boot_valid = n_boot_valid,
         .n         = inp$n,

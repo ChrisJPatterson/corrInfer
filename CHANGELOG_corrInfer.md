@@ -38,6 +38,191 @@ changelog documents the prior codebase through v3.2.0 (2026-05-18).
 
 ---
 
+## [0.31.41] — 2026-08-12 · An exact interval for Pearson, with no dependency and an independent reference
+
+### `method = "exact"` for `pearson`
+
+Fisher's (1915) sampling density of `r` given `rho`, inverted by `uniroot` on
+the exact CDF. Not asymptotic in `n`, so it is a **reference** rather than
+another approximation: it makes visible where `Fisher_z` stops holding.
+
+| n | r | exact | Fisher z |
+|---|---|---|---|
+| 10 | +0.80749 | [+0.341055, +0.944152] | [+0.361822, +0.952732] |
+| 30 | +0.71763 | [+0.475217, +0.851761] | [+0.481963, +0.856466] |
+| 200 | +0.23601 | [+0.100264, +0.362096] | [+0.100562, +0.362869] |
+
+`Fisher_z` is **not** demoted to a control by this. It is expected to certify
+across most of the (n, |rho|) grid; `exact` gives it something analytic to be
+measured against, at zero Monte Carlo cost, and locates the P.2 boundary.
+
+### No dependency, and why not
+
+The kernel is `2F1(1/2, 1/2; n-1/2; (1+rho*r)/2)`. The general case needs
+`hypergeo`, which pulls `elliptic` + `deSolve` + `MASS`. That was approved and
+attempted on LONI, where it failed: R 4.5.0's `etc/Makeconf` hardcodes
+`/usr/bin/gcc` and `/usr/bin/gfortran`, neither of which exists on the compute
+nodes (the toolchain is under `/opt/ohpc/pub/compiler/gcc/14.2.0/`). CRAN was
+reachable and `elliptic` installed fine; only the two compiled packages failed.
+Fixing it means a persistent `~/.R/Makevars` override on every rebuild of
+`Rlibs`.
+
+This is the special case `a = b = 1/2`, `c = n-1/2 >= 3.5`, `z in [0,1)`, where
+the series converges geometrically. Eight lines, no compiler, no `Imports`
+change. `hypergeo` may return later as an optional `Suggests` cross-check.
+
+### Validated three ways before adoption
+
+- **Independent implementation.** `scipy.special.hyp2f1` over
+  `c in [3.5, 199.5] x z <= 0.999`: worst relative error **5.5e-13**.
+- **`hypergeo` 1.2.14** was installed in the sandbox and full intervals agree
+  to **1.1e-16 or exactly 0**. So the choice was made on deployment cost, not
+  on numerics — both are right.
+- **Monte Carlo**, 200,000 draws, eight `(n, rho, q)` combinations: every
+  z-score below 1.5.
+
+End-to-end through `corr()`, the exact `.p_value` matches `cor.test` to
+**1e-15** at `rho = 0`, which reaches Student's t by an independent route.
+
+### Two traps recorded in the source
+
+**Quadrature, not mathematics.** The first CDF integrated `[-1, q]` always. At
+`rho = -0.999999, q = 0.8` it returned **exactly 0** where the truth is ~1: the
+density becomes a boundary spike and `integrate()` steps over it, reporting no
+error and a plausible number. Fixed by always integrating the mode-excluding
+tail.
+
+**`.method` would have lied.** The existing line read
+`if (method %in% c("bootstrap","jackknife")) method else "Fisher_z"`, so a new
+method would have run and been recorded as `Fisher_z` — OPEN-17's defect class,
+one line from recurring. `"exact"` is in that list as part of the change.
+
+### `.ci_method`, and what is deliberately NOT stored
+
+`exact` replaces the interval and the p-value and **not** the SE. No standard
+error reproduces an exact interval — it is asymmetric by construction — so
+`.se` and `.z_se` keep their analytic values (verified identical to the
+`Fisher_z` fit) and a new `.ci_method` field records that the interval is not
+Wald-derivable from them. Manufacturing a `z_se` here would recreate OPEN-22
+exactly: a stored SE on one scale, an interval on another.
+
+### Stage 0: 94 → 100 assertions
+
+Four `F21-SERIES-*` assertions pin the series against `scipy` reference values
+to 1e-12, in the **`independent`** provenance tier — a hand-rolled special
+function checked only against itself proves nothing. `EXACT-CDF-NULL-EQ-STUDENT-T`
+checks the whole chain (series, density, quadrature) via the analytic identity
+at `rho = 0`. `EXACT-CI-NOT-WALD` fails if the branch ever collapses back into
+the Fisher-z path while still reporting `.ci_method = "exact"`.
+
+Negative-controlled: the indicator returns 1 under `method = "exact"` and
+**0** under `method = "Fisher_z"`.
+
+**100 assertions, 98 pass, 2 xfail** (OPEN-16, OPEN-22), 30 measures,
+`independent` tier 16 → 20.
+
+### Also recorded
+
+**OPEN-24** — `power()`/`size()` load-order substitution. `spearman`'s power is
+bit-identical to `pearson`'s because its own implementation is destroyed by a
+later top-level assignment; `mcc` reports `variance_src = "exact"` while
+returning the naive Fisher z number. Blocks P.1.F. Found while verifying an
+unrelated claim about `ci()`; a full scan shows **35 definitions destroyed by
+load order** across 15 generics, of which this is the one confirmed live
+defect.
+## [0.31.40] — 2026-08-12 · Three definitions of `test()` became one, and the two that lost were each wrong where the other was right
+
+*Pure refactor. Every p-value the package produced before, it produces after —
+proven, not asserted: 153 cells bit-identical.*
+
+### There were three `test.corr_fit`, and no `Collate:` field
+
+`R/01_corrInfer_core.R:919`, `R/02_corrInfer_inference.R:325`,
+`R/03_corrInfer_cramers_v.R:712`. R sources `R/` alphabetically in the absence
+of a `Collate:` field, so the `03_` copy won. Adding a file sorting after `03_`
+with an older copy would have reverted every measure, silently, with no error
+anywhere.
+
+The collision was **undetectable from the installed package**. An installed
+S3 method has one binding whether the source defined it once or ten times, and
+Stage 0 tests the installed library by design. It is guarded two ways now:
+source hygiene before install, and a behavioural fingerprint after.
+
+### They were not a nested chain
+
+The previous handoff recorded them as "three successive generations, each a
+superset of the last", which the character counts support (772 → 1981 → 3191)
+and the behaviour does not. Run against **identical fitted objects**, ten of
+fourteen measures agree exactly across all three. The four that disagree are
+the [0,1] family, and the split is by null:
+
+**`null = 0` — `cramers_v`, `gk_lambda`, `gk_tau`, `theil_u`**
+
+`02` computes `(logit(V) − logit(0)) / .z_se`. `logit(0)` is `−Inf`, the
+statistic is `+Inf`, and `2*pnorm(-Inf)` is **exactly 0.0** — at precisely the
+null the Stage P campaign exists to certify. Not small: zero. `01` divides an
+atanh numerator by a logit `.z_se`, giving a finite but meaningless
+`5.04e-02` for `cramers_v`. `03` is correct — χ² at the null, original-scale
+Wald away from it.
+
+**`null = 0.5` — `auc_delong`, `harrell_c`, `uno_c`**
+
+These declare `.z_transform = "logit"` with a non-`NA` `.z_se` and are absent
+from `03`'s `BOUNDED_01` literal, so `03` takes the atanh branch. `harrell_c`
+gives `p = 7.06e-02` where the scale-consistent logit statistic gives
+`5.83e-07` — five orders of magnitude, anti-conservative, crossing 0.05. `02`
+is correct here. Now **OPEN-22**.
+
+So the package did not work "by luck" in the sense of the most complete
+definition happening to win. **The only definition that is not catastrophically
+wrong at `null = 0` happened to win**, and it is wrong elsewhere. The union of
+correct behaviour lives in neither file.
+
+### What changed
+
+- `03`'s body survives **verbatim**, relocated to `R/02_corrInfer_inference.R`.
+  Copies removed from `01` and `03`, each leaving a pointer comment.
+- `Collate:` added to `DESCRIPTION`, listing all 29 files **in the order R was
+  already using**, so behaviour is unchanged and load order is now specified
+  rather than accidental.
+- The merge and the correctness fix are deliberately **not** in the same
+  commit. Combined, any numeric difference would have had two candidate causes
+  and no way to attribute it. OPEN-22 and OPEN-23 carry the fixes.
+
+### Evidence
+
+Pre-merge (`b068788`) and post-merge trees installed into separate libraries
+and driven over 17 fitted measures × 3 nulls × 3 alternatives = **153 cells**.
+All 153 bit-identical, `p_value` and `statistic` both.
+
+### Stage 0: 88 → 94 assertions
+
+New `tests/stage0/stage0_test_assertions.R`. Indicators, not pinned p-values —
+a pin to eight digits is brittle across R and BLAS builds and fails for
+reasons unrelated to what it guards.
+
+| class | assertion | catches |
+|---|---|---|
+| 1 | p-value at `null = 0` is `> 0` (×4 measures) | the `02` definition |
+| 2 | `test(cramers_v, null = 0)` reports scale `chi2` | `01` **and** `02` |
+| 3 | `test(harrell_c, null = 0.5)` reports scale `logit` | OPEN-22 — **xfail** |
+
+Negative-controlled against all three historical bodies: no definition other
+than the survivor passes classes 1 and 2 together. Class 3 fails at 0.31.40
+and is registered in `stage0_xfail.R` under OPEN-22 — written failing, because
+an assertion written after its fix can only confirm what its author already
+believed.
+
+Stage 0 at 0.31.40: **94 assertions, 92 pass, 2 xfail** (OPEN-16, OPEN-22),
+30 measures.
+
+### Also recorded
+
+**OPEN-23** — `test()` on `pearson` runs a Wald z on Fisher z; the standard
+test of `H₀: ρ = 0` is Student's t on `n−2` df. Bit-identical to the hand
+Wald construction; diverges from `cor.test` by a factor of 67 at n=30 and
+**twenty orders of magnitude at n=500**. The defect grows with n, and Stage P's
+anchor screen is the large-n tier. Approved to change outright.
 ## [0.31.39] — 2026-08-11 · The compare manifest is derived from the package; the fit method decides what the compare method can be
 
 *Harness only. No package R code changed.*
