@@ -25,6 +25,13 @@ IND-THEILU	theil_u	estimate	tab_3x3_a	0.276170360540876	1e-08	independent	U(y|x)
 IND-GKLAMBDA	gk_lambda	estimate	tab_3x3_a	0.517857142857143	1e-10	independent	lambda(y|x) = (sum_i max_j n_ij - max_j n_.j)/(n - max_j n_.j)	NA	NA	NA	NA	pending
 IND-DCOR-USTAT	dcor	estimate	xy_dcor	0.508851826066682	1e-08	independent	bias-corrected U-statistic dCor, signed sqrt [package convention]	NA	NA	NA	NA	pending
 IND-ICC-3-1	icc	estimate	icc_M	0.617993082739846	1e-08	independent	Shrout-Fleiss ICC(3,1) = (MSR-MSE)/(MSR+(k-1)MSE)	NA	NA	NA	NA	pending
+PUB-BW2000-CI-LO	pearson	ci_lower	xy_bw53	0.6758	5e-05	published	Bonett & Wright 2000 Psychometrika 65(1):23-28, Sec.4 worked example	NA	NA	NA	NA	pending
+PUB-BW2000-CI-HI	pearson	ci_upper	xy_bw53	0.88	5e-04	published	Bonett & Wright 2000 Psychometrika 65(1):23-28, Sec.4 worked example	NA	NA	NA	NA	pending
+PUB-BW2000-CI-WIDTH	pearson	ci_width	xy_bw53	0.2042	5e-05	published	Bonett & Wright 2000 Psychometrika 65(1):23-28, Sec.4: w_o ~= .2042	NA	NA	NA	NA	pending
+PUB-BW2000-C2-R05	spearman	z_se_coefficient	bw_c2_args	1.125	1e-12	published	Bonett & Wright 2000 Eq.3: c^2 = 1 + theta^2/2; at theta = 0.5 this is 1.125	NA	NA	NA	NA	pending
+PUB-BW2000-C2-R09	spearman	z_se_coefficient	bw_c2_args	1.405	1e-12	published	Bonett & Wright 2000 Eq.3: c^2 = 1 + theta^2/2; at theta = 0.9 this is 1.405	NA	NA	NA	NA	pending
+REG-OPEN25-MCC-DELTA	mcc	power	tab_mcc_open25	0.99994132	1e-07	identity	OPEN-25: power from V = .mcc_var_from_fit(), delta method, Fisher scale	NA	NA	NA	NA	pending
+REG-OPEN25-MCC-HAWKINS	mcc	power	tab_mcc_open25	0.9927125	1e-07	identity	OPEN-25: same table, Hawkins V (74% larger) must give a DIFFERENT power	NA	NA	NA	NA	pending
 SE-ID-PEARSON	pearson	se	xy_se	1	1e-08	identity	delta method: .z_se == .se * |dg/dtheta| at theta = .estimate	NA	NA	NA	NA	pending
 SE-ID-SPEARMAN	spearman	se	xy_se	1	1e-08	identity	delta method: .z_se == .se * |dg/dtheta| at theta = .estimate	NA	NA	NA	NA	pending
 SE-ID-TAU-B	tau_b	se	xy_se_ord	1	1e-08	identity	delta method: .z_se == .se * |dg/dtheta| at theta = .estimate	NA	NA	NA	NA	pending

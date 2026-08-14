@@ -38,6 +38,88 @@ changelog documents the prior codebase through v3.2.0 (2026-05-18).
 
 ---
 
+## [0.31.42] — 2026-08-13 · Four measures shared one power formula; now they don't
+
+### OPEN-24 — measure-specific `power.corr_fit` handlers restored as decorators
+
+`power.corr_fit` had ten definitions across `R/`, six of them plain top-level
+assignments that destroy everything defined before them. The surviving base was
+`04_corrInfer_tau.R:444`, which handles `tau_b`, `cramers_v` and `mcc` and drops
+everything else to a naive Fisher z. At `(n = 200, r0 = 0, r1 = 0.3)` four
+measures returned the **bit-identical** value `0.99144536` under four different
+`variance_src` labels — the labels named branches taken, not arithmetic run.
+
+New file `R/04c_corrInfer_power_dispatch.R`, collated **after**
+`04_corrInfer_tau.R`, captures the tau chain and handles `spearman` and
+`somers_d` before delegating. Placement is the substance of the fix: converting
+the dead handlers to decorators *in place* is not enough, because
+`04_corrInfer_spearman.R` collates before `04_corrInfer_tau.R` and would still
+be bulldozed by tau's plain assignment.
+
+| measure | before | after | `variance_src` |
+|---|---|---|---|
+| `pearson` | 0.99144536 | 0.99144536 | `Fisher_z` |
+| `spearman` | 0.99144536 | **0.98898307** | `BW_corrected` |
+| `somers_d` | 0.99144536 | **0.99996302** | `Noether_propagation` |
+| `mcc` | 0.99144536 | **0.99994132** | `mcc_delta` |
+| `tau_b` | 0.99996302 | 0.99996302 | `Fisher_z_tau_b` |
+| `cramers_v` | 0.99945491 | 0.99945491 | `chi2_ncp` |
+
+`spearman` now uses `.bw_se()` — the same helper `ci()` and `test()` already use
+for `.z_se`. **`power()` and `test()` previously disagreed about the variance of
+the same fit**; they no longer do. `somers_d` equals `tau_b` only when its two
+denominator means coincide (`H = G`, i.e. tie-free data, where the Noether ratio
+is exactly 1); on an asymmetric 2×5 table the two separate cleanly, 0.97632211
+against 0.99996302.
+
+This restores the intended dispatch. It does **not** claim `.bw_se()` is right:
+measurement puts the true Fisher-scale inflation at ~1.013 at ρ_S = 0.3 against
+BW's 1.022, and ~1.133 at 0.9 against 1.185 — an asymptotic error stable in `n`
+from 30 to 500. BW is retained because it is what the rest of the package uses;
+adopting a different formula in `power()` alone would recreate the defect this
+change removes. OPEN-24 stays open on the arithmetic. See
+`docs/REPORT_spearman_variance_literature_20260813.md`.
+
+### OPEN-25 — `mcc` power reported `variance_src = "exact"` for a naive Fisher z
+
+Three defects, each of which concealed the others:
+
+1. `.mcc_var_from_fit()` returns a **numeric scalar**; the caller indexed
+   `vv$V_simple` and `vv$V_Fisher`. `$` on an atomic vector is an error in R.
+2. It never raised, because `.compute_power_exact()` is a **stub** that declares
+   both arguments and never forces them. Its body is the naive Fisher z, and it
+   drops the lower tail, so `ha = "two-sided"` returned one-sided power.
+3. The label was computed as `if (!is.null(x$.dphi)) "exact" else ...` *inside* a
+   branch already guarded on `!is.null(x$.dphi)` — a tautology, OPEN-17's shape.
+
+Fixed in the order the defects require: **contract first, then arithmetic.**
+Fixing the stub alone would have made `power()` error on every `mcc` fit. Both
+`power.corr_fit` and `size.corr_fit` now pass the scalar `V` to a new
+`.mcc_power_from_V()`, and report `variance_src = "mcc_delta"`, falling back to
+`Fisher_z_approx` **under that name** when `V` is unavailable.
+
+`.mcc_power_from_V()` deliberately does not reuse `.compute_power_from_V()`:
+that helper forms `SE = sqrt(V/n)` on the original scale and divides an `atanh()`
+numerator by it with no `(1 − r²)` Jacobian — the OPEN-22 scale mismatch, in
+`power()` rather than `test()`. `.compute_power_exact()` is left in place,
+unused by live code, as the documented defect.
+
+Discriminator, previously bit-identical: two `mcc` fits on the same 3×3 table
+whose variances differ by 74% now give different power, matching hand
+computation to eight decimals.
+
+| `method` | V | power | (hand) |
+|---|---|---|---|
+| `delta` | 0.469793 | 0.99994132 | 0.99994132 |
+| `Hawkins` | 0.818548 | 0.99271250 | 0.99271250 |
+
+### Verification
+
+Stage 0: 100 assertions, 98 pass, 2 xfail (OPEN-16, OPEN-22). No regressions,
+no new expected failures, `inst/extdata/truth_registry.tsv` bit-identical.
+
+---
+
 ## [0.31.41] — 2026-08-12 · An exact interval for Pearson, with no dependency and an independent reference
 
 ### `method = "exact"` for `pearson`

@@ -30,9 +30,24 @@ for a in "$@"; do
 done
 set -- "${ARGS[@]:-}"
 
-VERSION="${1:-0.31.14}"
-BUILD_DATE="${2:-$(date +%F)}"
+# The default is READ FROM DESCRIPTION, not hardcoded.
+#   A literal default is a constant that must be hand-edited every release, and
+#   the one that was here (0.31.14) went 28 versions stale before anyone tried
+#   to run the script without an argument. The downgrade guard below caught it
+#   -- fail-closed, as designed -- but a guard firing on every no-argument
+#   invocation is a guard that will eventually be worked around rather than
+#   heeded. Reading DESCRIPTION removes the staleness at its source.
+#   Explicitly passing a version still overrides, and the guard still applies to
+#   it, so the protection against a genuine downgrade is unchanged.
 PKG_ROOT="$(pwd)"
+DESC_VERSION="$(awk '/^Version:/{print $2; exit}' "$PKG_ROOT/DESCRIPTION" 2>/dev/null || true)"
+VERSION="${1:-${DESC_VERSION:-}}"
+if [ -z "$VERSION" ]; then
+  echo "ERROR: no version given and DESCRIPTION has no Version: field." >&2
+  echo "       Pass one explicitly:  bash build_corrInfer.sh <version>" >&2
+  exit 1
+fi
+BUILD_DATE="${2:-$(date +%F)}"
 PKG_PARENT="$(dirname "$PKG_ROOT")"
 RLIBS="/ifs/loni/faculty/thompson/four_d/cpatterson/Rlibs"
 
@@ -75,10 +90,11 @@ elif [ "$CURRENT_VERSION" != "$VERSION" ]; then
     echo " DESCRIPTION currently : $CURRENT_VERSION"
     echo " This build would set  : $VERSION"
     echo ""
-    echo " The script's built-in default has gone stale. Either pass the"
-    echo " version explicitly:"
-    echo "     bash build_corrInfer.sh <version>"
-    echo " or update the default on the VERSION= line of this script."
+    echo " Since 0.31.42 the default is read from DESCRIPTION, so reaching"
+    echo " this message means a version was passed explicitly and it is OLDER"
+    echo " than DESCRIPTION. That is a real downgrade, not a stale default."
+    echo " Re-run with no argument to build what DESCRIPTION says:"
+    echo "     bash build_corrInfer.sh"
     echo ""
     echo " Nothing has been modified."
     exit 1

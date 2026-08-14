@@ -1,7 +1,7 @@
 # corrInfer — Open Items
 
-**Updated:** 2026-08-01 · **Package:** 0.31.15 (deployed, Stage 0 clean, 7 expected failures) · **Campaign:** Phase P (40,025 cells) — superseded by tiered Stage P.1/P.2/P.3
-**Repo:** ChrisJPatterson/corrInfer @ v0.31.15
+**Updated:** 2026-08-13 · **Package:** 0.31.41 (deployed, Stage 0 at 100 assertions / 98 pass / 2 xfail on LONI R 4.5.0) · **Campaign:** Phase P (40,025 cells) — superseded by tiered Stage P.1/P.2/P.3
+**Repo:** ChrisJPatterson/corrInfer @ v0.31.41
 
 Status values: `OPEN` · `BLOCKED` · `IN PROGRESS` · `CLOSED`
 Items are closed only with a verified fix, a documented property, or an explicit
@@ -1923,6 +1923,14 @@ any confidence interval: `ci()` does not route through `test()`.
 
 ### OPEN-24 · Load order silently substitutes one measure's power formula for another's
 
+**Status: DISPATCH FIXED at 0.31.42 · ARITHMETIC STILL OPEN.**
+`R/04c_corrInfer_power_dispatch.R` restores `spearman` and `somers_d` as
+decorators collated after `04_corrInfer_tau.R`. The four-way collision is gone
+and `power()` now uses the same `.bw_se()` that `ci()` and `test()` use. What
+remains open is that `.bw_se()` is measurably wrong (§ high-rho extension), and
+that `method = "Fieller"` is still aliased to `"BW"`. **P.1.F is unblocked for
+`spearman` and `somers_d`.**
+
 `power.corr_fit` has ten definitions across `R/`. The package uses a decorator
 pattern for method extensions -- a top-level block captures the previous
 definition (`.power_corr_fit_pre_icc <- power.corr_fit`), handles its own
@@ -1943,27 +1951,300 @@ Measured at `n = 200, r0 = 0, r1 = 0.3`:
 |---|---|---|
 | `pearson` | 0.99144536 | `Fisher_z` |
 | **`spearman`** | **0.99144536** | `Fisher_z_approx` |
+| **`somers_d`** | **0.99144536** | `Fisher_z_approx` |
 | **`mcc`** | **0.99144536** | **`exact`** |
 | `tau_b` | 0.99996302 | `Fisher_z_tau_b` |
 | `cramers_v` | 0.99945491 | `chi2_ncp` |
 | unadjusted Fisher z, by hand | **0.99144536** | — |
 
-`spearman` is bit-identical to `pearson` and to the hand-computed naive Fisher
-z. The Bonett-Wright rank inflation is dropped; the correct value is
-`0.9880772`. Power is OVERSTATED, so studies are under-sized. `mcc` returns the
+Four measures, not three, return the identical naive Fisher z under four
+different provenance strings. `somers_d` was recorded as unmeasured; it is
+measured now (0.31.41, R 4.3.3 sandbox and LONI R 4.5.0 both) and is affected.
+The Bonett-Wright rank inflation is dropped for `spearman`. `mcc` returns the
 same number while reporting `variance_src = "exact"` -- the label names
-arithmetic that did not run, the same defect class as OPEN-17.
+arithmetic that did not run, the same defect class as OPEN-17; see OPEN-25 for
+why, which is not the reason assumed here.
+
+**The `0.9880772` recorded in this entry is CORRECT ARITHMETIC under the wrong
+name.** An earlier revision of this entry diagnosed it as an SE inflation
+mistakenly applied as a variance inflation. **That diagnosis was wrong and is
+retracted.** Bonett & Wright (2000) p.24 and their Table 2 key both state that
+Fieller, Hartley & Pearson (1957) give `sigma^2_zeta ~= 1.06/(n-3)` -- that is a
+**variance**, not an SE. So `sqrt(1.06/(n-3))` is Fieller's estimate computed
+exactly right. The only error was the label: it was called Bonett-Wright, and
+BW is a different formula, `(1 + theta_hat^2/2)/(n-3)`.
+
+| formula | source | z_se at n=200 | power |
+|---|---|---|---|
+| `sqrt(1.06/(n-3))` | **Fieller et al. 1957** | 0.073353328 | **0.98807719** |
+| `sqrt((1+r^2/2)/(n-3))` | **Bonett-Wright 2000** | 0.072832469 | **0.98898307** |
+| `1/sqrt(n-3)` | Fisher 1925 (Pearson) | 0.071247050 | 0.99144536 |
+
+Consequence for `check_spearman_zse_calibration.R`: its `/Fieller` column
+(coded as `1.03/sqrt(n-3)`) and its `/sq1.06` column are **the same formula**,
+differing only by rounding -- `sqrt(1.06) = 1.029563` against the 1.03 used.
+They agree to 0.042%, which is why the two columns track each other throughout
+the output. The script header's claim that `sqrt(1.06/(n-3))` is "NOT a
+candidate" is wrong; it is Fieller, and it is a candidate. Correct on the next
+revision.
+
+(`Fieller` is offered as a `method` for `corr_spearman()` but is an **alias for
+`BW`** -- `04_corrInfer_spearman.R:212, 309` -- so it is not a distinct
+candidate in the implementation despite being a distinct formula in the
+literature. This is OPEN-21/method-aliasing territory: `generate_manifest.R`
+will enumerate it as a separate stratum.)
 
 `size.corr_fit` has the identical structure: 6 of 10 destroyed.
 
+---
+
+#### Bonett & Wright (2000) read against the measurement -- hypothesis REFUTED
+
+Bibliography entry 21 verified against the primary source; the `[U]` marker can
+be dropped. Psychometrika 2000;65(1):23-28, received 20 Oct 1997, final 23 Feb
+1999.
+
+**Hypothesis, stated before reading and now REFUTED:** that BW is a sample-size
+*planning* paper, where a conservative variance is free, and that using it as an
+inference SE was a repurposing that would explain the over-coverage without
+anyone having erred.
+
+**The paper is explicitly an inference-SE paper.** Its abstract proposes "an
+improved standard error for the Spearman correlation"; Sec.2 is titled
+Confidence Intervals; the Appendix is a 20,000-replicate coverage simulation
+whose sole purpose is to justify the SE. BW claim `(1+theta_hat^2/2)/(n-3)` is
+"a more accurate estimate" than Fieller's `1.06/(n-3)` and support it with
+Table 2. Sample-size determination (Sec.3) is downstream of the SE, not the
+other way round. The repurposing hypothesis is dead.
+
+**What the source shows instead: BW measured the over-coverage themselves and
+accepted it.** Their Table 2 column B (their formula) sits consistently ABOVE
+95% and does not converge downward with n -- 95.6/95.6/95.4/95.5 at theta = .5
+across n = 20/50/100/200, and 95.7/95.5/95.8/95.8 at theta = .7. They describe
+this as "close to 95%". Their column A (Fieller) is *liberal* at the same
+points -- 94.8/95.0/94.7/94.8 at theta = .5, falling to 93.0 at theta = .8 and
+92.1 at theta = .9. **Facing a choice between a liberal SE and a conservative
+one, BW chose conservative, deliberately and with data.** That is sound for
+interval estimation, where under-coverage is the costly error. It is exactly
+what `delta_under = 0.01` vs `delta_over = 0.03` also encodes. Nobody erred;
+the asymmetry is inherited from the source and is now traceable.
+
+**Our measurement independently reproduces BW's Table 2**, 26 years apart, in a
+different language, from a different RNG:
+
+| n | theta | ours (B=100,000) | BW col B | diff | BW col A (Fieller) |
+|---|---|---|---|---|---|
+| 50 | 0.3 | 95.42 | 95.3 | +0.12 | 95.2 |
+| 200 | 0.3 | 95.23 | 95.2 | +0.03 | 95.3 |
+| 50 | 0.5 | 95.52 | 95.6 | -0.08 | 95.0 |
+| 200 | 0.5 | 95.40 | 95.5 | -0.10 | 94.8 |
+
+All four within BW's own MC error (their B = 20,000, SE ~0.15pp). Our `/Fieller`
+ratios likewise predict their column A: we measure Fieller's SE as ~0.3% too
+SMALL at rho_S = 0.5, and BW's column A under-covers there (94.7-95.0). **This
+is the strongest external validation the harness has had, and it was free.**
+
+**The `c_hat = 0.273` finding survives and is sharpened.** BW's `c = 0.5`
+over-corrects; our measurement puts the true coefficient near 0.27-0.29; BW's
+own Table 2 shows the resulting over-coverage without naming it as such. Note
+that BW validate only for `|theta| < .95` and their Table 2 degrades at
+theta = .95. Our grid stops at rho_S = 0.5, so nothing here speaks to the
+high-|rho| regime, where Table 2 suggests the formula is at its best relative to
+the alternatives.
+
+**Q5 is BW's own prescription, not a corrInfer deviation.** The paper writes the
+variance with `theta_hat`, the estimate, so the plug-in is specified by the
+source. The convexity bias measured at ~`1/(4n)` is inherent to BW as published.
+
+**Practical consequence for the campaign:** none of this changes what to do, but
+it changes what to claim. Spearman's over-coverage is a documented property of a
+published SE chosen deliberately for its conservatism, not a defect in
+corrInfer. It should be recorded in the P.1.A write-up as an inherited and
+intentional asymmetry with a citation, not as a finding against the package.
+What remains a corrInfer defect is only that `power()` uses a *different*
+variance from `ci()` and `test()` (OPEN-24 proper), and that `method="Fieller"`
+is aliased to BW when the source treats them as competing estimators.
+
+---
+
+#### Arbitration by simulation — CONFIRMED on LONI R 4.5.0 (c2001)
+
+Run in the R 4.3.3 sandbox, then re-run on LONI R 4.5.0. The two are
+**bit-identical across all seven cells**, including every `z_se` to five
+decimals, so this section is no longer provisional and the sandbox figures may
+be cited directly.
+
+`corrInferMC/scratch/check_open24_power_arbitration.R`. DGP is bivariate normal
+with rho_P = 2*sin(pi*rho_S/6), so the population Spearman is EXACTLY rho_S and
+the truth is analytic -- STAGE_P1_DESIGN.md Sec.2's reference-precision rule
+does not apply. Wilson intervals throughout.
+
+**`02b_corrInfer_power.R:189` is struck from the candidate list. It is not a
+formula.** Its spearman path back-calculates `V` from the *fitted sample's*
+stored SE, so its answer is a function of the pilot data, not of the design.
+Same design (n=200, rho_S=0.3), five pilot samples: 0.99449412 / 0.99731294 /
+0.99532572 / 0.99748019 / 0.99680218. The `0.99948921` recorded for it is one
+draw from that spread. It is additionally scale-mismatched -- it forms `V` from
+`.se` (original scale) then divides an `atanh` numerator by `sqrt(V/n)`, which
+is **OPEN-22's defect shape appearing in `power()` rather than `test()`**.
+
+**Size is not nominal, which blocks arbitration via power.** Rejection rate of
+`test(fit, null = 0)` at alpha = 0.05 under rho_S = 0, B = 40,000:
+
+| n | size | Wilson 95% |
+|---|---|---|
+| 30 | 0.042675 | [0.040738, 0.044700] |
+| 80 | 0.046500 | [0.044480, 0.048607] |
+| 200 | 0.047800 | [0.045752, 0.049934] |
+
+Conservative at every n. With the null test off-nominal, all three power
+candidates fell outside the Wilson interval at all four power cells and their
+ranking was incoherent across n. This was pre-registered as the falsifier that
+would invalidate rather than resolve the power comparison, and it fired.
+
+**Measuring the variance directly does resolve it.** SD of `atanh(r_s)`,
+B = 200,000, against the two candidate `z_se`:
+
+| rho_S | obs / naive `1/sqrt(n-3)` | obs / BW `sqrt((1+r^2/2)/(n-3))` |
+|---|---|---|
+| 0.0 | 0.998 – 1.001 | 0.998 – 1.001 |
+| 0.3 | **1.010 – 1.013** | **0.988 – 0.991** |
+| 0.5 | **1.033 – 1.038** | **0.973 – 0.979** |
+
+Ratios are stable from n = 30 to n = 500 -- they do not converge to 1, so the
+error is asymptotic, not finite-sample. At the null both formulas are exact.
+Away from it **they bracket the truth and neither is within 1%**: naive
+undercorrects, BW overcorrects by roughly a factor of two.
+
+**So the question "which of the four is correct" has the answer: none of
+them.** `02b` is not a formula; `0.9880772` is withdrawn; naive (live) and BW
+(dead) are both wrong away from the null.
+
 **Blocks P.1.F.** Certifying power today would certify Pearson's formula
 wearing four different labels, and the provenance field would record the
-labels. `somers_d` is also affected and not yet measured.
+labels.
 
 The fix is to convert the measure-specific implementations to decorators, in
 the pattern `print.corr_fit` already uses, and to delete the superseded ones
 rather than leave them looking live. `Collate:` (0.31.40) froze the current
-winners, so nothing will shift underneath the fix.
+winners, so nothing will shift underneath the fix -- but note that a decorator
+placed *before* the last plain assignment is still destroyed by it. For
+`spearman` specifically, `04_corrInfer_spearman.R` collates BEFORE
+`04_corrInfer_tau.R`, so the conversion requires **both** capture-and-delegate
+form and a `Collate:` move after `04_corrInfer_tau.R`.
+
+Adopting the BW branch is still the right move, for a reason not previously
+stated: `test()` and `ci()` already use `.bw_se()` for spearman's `.z_se` (a
+fit at n=200 reports `.z_se = 0.07289136` against `.bw_se(0.30558, 200) =
+0.07289136`, bit-identical), so today `power()` and `test()` disagree about the
+variance of the same fit. Converting removes that inconsistency and is closer
+to truth at every rho_S != 0. **Record it as the better of two wrong formulas,
+not as the fix**, or a later session will read "OPEN-24 resolved" and believe
+the arithmetic is correct.
+
+**Prediction registered, then tested — LONI R 4.5.0, c2001, B = 100,000 x 18
+cells, `check_spearman_zse_calibration.R`.** Registered: `.bw_se` overstating
+the sampling SD implies mild OVER-coverage, ~95.2% at rho_S = 0.3 and ~95.5% at
+rho_S = 0.5, inside `delta_over` so spearman certifies *for a reason we already
+know is wrong*. Falsifier named: coverage flat at 95.0% across rho_S.
+
+**Confirmed.** Coverage at n = 500: 0.95138 / 0.95366 / 0.95601 for
+rho_S = 0 / 0.3 / 0.5. Monotone in rho_S at every n. Not flat.
+
+Measured Fisher-scale inflation, pooled across n = 30 to 500 (sd across n is
+0.0016-0.0042, i.e. MC noise -- the ratios do not trend with n):
+
+| rho_S | measured | BW `sqrt(1+r^2/2)` | Fieller 1.03 |
+|---|---|---|---|
+| 0.0 | **1.00013** | 1.00000 | 1.03000 |
+| 0.3 | **1.01316** | 1.02225 | 1.03000 |
+| 0.5 | **1.03317** | 1.06066 | 1.03000 |
+
+**BW's rank-dependence coefficient is roughly 1.8x too large.** Fitting
+`sqrt(1 + c*r^2)` to the measurement gives `c_hat = 0.273` against BW's
+`c = 0.5`. (`c` is not quite constant -- 0.294 at rho_S = 0.3, 0.270 at
+rho_S = 0.5 -- so `sqrt(1+c*r^2)` is not the exact functional form either. Do
+not adopt `c = 0.273` as a replacement formula on this evidence; the correct
+asymptotic variance of Spearman's rho under bivariate normality should be taken
+from the literature, not curve-fitted from six points.)
+
+**Fieller is nearly exact where BW is worst.** Measured 1.03317 at rho_S = 0.5
+against Fieller's flat 1.03000. Fieller is badly wrong at the null (3% too
+large) where BW is exact. So the two are complementary, and aliasing
+`method = "Fieller"` to `"BW"` (see above) discards the better formula in
+precisely the region where the retained one fails.
+
+**Coverage is quantitatively explained by the SE inflation.** Predicting
+coverage as `2*Phi(1.96 * zse_used / SD_observed) - 1` puts the prediction
+inside the Wilson interval for 13 of 18 cells, mean residual **+0.00089**. The
+five misses are all at n = 30-50, where the residual grows to +0.0036 -- a
+second, smaller finite-sample effect not worth chasing now, but it is real and
+one-signed.
+
+**Q5 confirmed, magnitude wrong by 2x.** `ci()` uses `.bw_se(r_hat, n)`, a
+plug-in at the estimate; convexity of `sqrt(1+r^2/2)` makes
+`E[.bw_se(r_hat,n)]` exceed the value at rho even when rho = 0. Predicted
+relative excess ~`1/(2n)`; **measured ~`1/(4n)`** (n = 500, rho_S = 0:
+`zse/SD = 1.00049` against `1/(4*497) = 0.00050`). The correction is
+`E[sqrt(1+r^2/2)] ~ 1 + E[r_hat^2]/4 ~ 1 + 1/(4(n-1))`, not `1/(2n)`.
+
+**All 18 cells CERTIFY**, including every cell whose SE is 2.6% too large. This
+is OPEN-26 realised: the rho_S = 0.5 cells carry the largest SE error AND the
+highest coverage (0.954-0.957), landing in the easiest-to-certify zone of the
+`(0.940, 0.980)` region. **P.1.A will stamp spearman CERTIFIED across the
+board, and the certification will be most comfortable exactly where the
+variance formula is worst.**
+
+#### High-rho extension: rho_S in {0.7, 0.8, 0.9}
+
+`check_spearman_zse_highrho.R`, LONI R 4.5.0 c2001, B = 100,000 x 18 cells.
+Joined to the low grid, measured Fisher-scale inflation pooled over n = 30-500:
+
+| rho_S | measured | BW | SD/BW | SD/CC | implied c |
+|---|---|---|---|---|---|
+| 0.00 | 1.00013 | 1.00000 | 1.00013 | 1.00734 | — |
+| 0.30 | 1.01316 | 1.02225 | 0.99111 | 0.99734 | 0.294 |
+| 0.50 | 1.03317 | 1.06066 | 0.97408 | 0.99982 | 0.270 |
+| 0.70 | 1.07426 | 1.11580 | 0.96277 | **1.01394** | 0.314 |
+| 0.80 | 1.10083 | 1.14891 | 0.95815 | **1.02656** | 0.331 |
+| 0.90 | 1.13341 | 1.18533 | 0.95620 | **1.03216** | 0.351 |
+
+CC = Caruso & Cliff 1997, `sqrt(1/(n-2) + |atanh(r)|/(6n+4*sqrt(n)))`. Not
+implemented in corrInfer; simulated here as a candidate.
+
+**All 18 high-rho cells CERTIFY** (coverage 0.9544-0.9584). Together with the low
+grid, **spearman certifies at all 36 cells from rho_S = 0 to 0.9.**
+
+Four findings:
+
+1. **CC turns liberal above rho_S ~ 0.6.** `SD/CC` crosses 1.00 between 0.5 and 0.7
+   and reaches 1.032 at 0.9. Its profile across the full range -- 0.7% off at the
+   null, accurate at 0.3-0.5, 3.2% off at 0.9 -- is best in the middle of the grid
+   it was fitted to and degrades at both edges. That is an in-sample fit signature,
+   and it is what the provenance predicts: CC's `f(n) = 6n + 4*sqrt(n)` was
+   searched, not derived. See `docs/REPORT_spearman_variance_literature_20260813.md`
+   Sec.6.
+
+2. **BW's error grows then plateaus** at ~4.4% too large from rho_S = 0.7 onward.
+
+3. **Two errors of opposite sign partially cancel, and the certification depends on
+   it.** An SE 4.4% too large would alone give coverage ~96.0%; observed at
+   rho_S = 0.9 is 95.64%. The residual `observed - 2*Phi(1.96*zse/SD) + 1` runs
+   **+0.0018 at rho_S = 0, through zero near 0.5, to -0.0032 at 0.9** -- monotone,
+   and attributable to `atanh(r_S)` departing from normality as rho grows. BW's
+   conservatism is being partly consumed by a non-normality penalty. **Nothing
+   guarantees that balance holds off bivariate normal.**
+
+4. **The functional form is wrong, not just the constant.** Implied `c` in
+   `sqrt(1+c*rho^2)` runs 0.294 / 0.270 / 0.314 / 0.331 / 0.351 -- non-monotone, so
+   no constant fits. Obtaining David & Mallows (1961), the exact non-null variance
+   under normality, is the way out; fitting another curve is not.
+
+**Decision recorded: BW stays.** Not because it is accurate -- CC is more accurate
+over rho_S <= 0.5 -- but on three grounds: certifiability under the asymmetric
+margins (CC's minimum margin to the 0.940 floor is +0.2pp against BW's +1.0pp),
+CC's provenance as a three-parameter fit to 15 cells at B = 2,000, and the measured
+crossover above rho_S ~ 0.6. Full argument in the report.
 
 *Found while verifying an unrelated claim -- that `ci()` does not route through
 `test()`. The grep that confirmed it also showed three `ci.corr_fit`
@@ -1972,3 +2253,194 @@ order across 15 generics. Most are harmless superseded generations
 (`tidy.corr_fit` loses ten of eleven, but the survivor is general and emits
 measure-specific columns for every measure; `ci.corr_fit` loses two of three
 and the survivor is correct). OPEN-24 is the one confirmed live defect.*
+
+---
+
+### OPEN-25 · `.compute_power_exact()` is a stub, and lazy evaluation hides a broken call contract
+
+**Status: FIXED at 0.31.42.** Contract fixed before arithmetic, in that order —
+fixing the stub alone would have made `power()` error on every `mcc` fit. Both
+`power.corr_fit` and `size.corr_fit` now pass the scalar `V` to
+`.mcc_power_from_V()` and report `variance_src = "mcc_delta"`. The two `mcc`
+methods whose variances differ by 74% now give 0.99994132 and 0.99271250,
+matching hand computation to eight decimals. `.compute_power_exact()` is left in
+place, unused by live code, as the documented defect. **Residual, not fixed:**
+`.prMat` is still never assigned, so Path A of `.mcc_var_from_fit()` remains
+unreachable; and `.compute_power_from_V()` still carries the OPEN-22 scale
+mismatch, which is why `.mcc_power_from_V()` does not reuse it. **P.1.F is
+unblocked for `mcc`.**
+
+**Status:** OPEN · **Found:** 0.31.41 · **Blocks P.1.F for `mcc`**
+
+`power()` on an `mcc` fit reports `variance_src = "exact"`. This is not the
+`exact` of the Pearson hypergeometric CI (0.31.41) -- it is an unrelated reuse
+of the word, intended to mean "asymptotic variance from the analytic MCC
+gradient `.dphi`" as against a Fisher-z approximation. **The label is false.
+The arithmetic that runs is the naive Fisher z.**
+
+Three defects, each of which would have exposed the others:
+
+**1. The callee is empty.** `.compute_power_exact()` declares `V_simple` and
+`V_Fisher` and never mentions them again. Its entire body:
+
+```r
+za2    <- qnorm(1 - alpha/if (ha == "two-sided") 2 else 1)
+zb_num <- abs(atanh(r1) - atanh(r0)) * sqrt(n - 3)
+pnorm(zb_num - za2)
+```
+
+The variance is not approximated. It is not consulted.
+
+**2. The call contract is broken, and R's lazy evaluation conceals it.**
+`04_corrInfer_tau.R:444` does:
+
+```r
+vv  <- .mcc_var_from_fit(x)
+pwr <- .compute_power_exact(r1_u, r0_u, n_use, vv$V_simple, vv$V_Fisher, ...)
+```
+
+`.mcc_var_from_fit()` returns a **numeric scalar**, not a list (0.4697927 on the
+3x3 reference table). `vv$V_simple` is therefore `$` applied to an atomic
+vector, which is an error in R. It never raises, because arguments are promises
+and the stub never forces them. **Fix the stub without fixing the contract and
+`power()` starts erroring on every `mcc` fit.** Fix them in that order.
+
+**3. The provenance label reports the guard, not the arithmetic.**
+`variance_src = if (!is.null(x$.dphi)) "exact" else "Fisher_z_approx"` sits
+*inside* a branch already guarded on `!is.null(x$.dphi)`. The `else` is
+unreachable. It is a tautology -- OPEN-17's shape again.
+
+**Magnitude.** At n = 200, r0 = 0, r1 = 0.3 on the 3x3 reference table:
+
+| | value |
+|---|---|
+| `power()` reports | 0.99144536 |
+| using the variance the fit actually carries (V = 0.4697927) | **0.99994132** |
+
+**Direction is OPPOSITE to `spearman`.** OPEN-24 states power is overstated so
+studies are under-sized; that holds for `spearman` and `somers_d`. MCC's SE here
+(0.04847) is *smaller* than the Fisher-z implied SE (0.07125), so MCC's power is
+**understated** and studies would be over-sized. The register must not
+generalise the direction.
+
+**Second defect in the same stub: it drops the lower tail.** It returns
+`pnorm(zb_num - za2)` only, so `ha = "two-sided"` yields one-sided power. At
+n = 200, r1 = 0.3 the lower tail is ~1e-16 and invisible -- which is precisely
+why the OPEN-24 table shows `mcc` bit-identical to `pearson`. The discriminator
+only appears at low power. At n = 30, r1 = 0.05, `ha = "two-sided"`:
+
+```
+mcc      0.04457115
+pearson  0.05778093
+```
+
+That is a cheap, hand-verifiable Stage 0 assertion the moment this is fixed, and
+it should be added as an xfail beforehand so the fix is demonstrated rather than
+asserted.
+
+**4. `.mcc_var_from_fit()`'s advertised primary path is unreachable.** It is
+documented (`02b_corrInfer_power.R:40-41`) as Path A = stored `.dphi` gradient +
+stored `.prMat`, Path B = stored `.h1_A` influence scores, with an unadvertised
+Path C = `.se^2 * n`. **`.prMat` is never assigned anywhere in `R/` -- only
+read, at two sites.** (`03_corrInfer_cramers_v.R:278` defines `.prMat_bt`, a
+different local.) So Path A has never executed for any `mcc` fit and cannot.
+`.h1_A` is populated only under `method = "Hawkins"`
+(`03_corrInfer_mcc.R:826`). Measured on the 3x3 reference table:
+
+| `method` | `.h1_A` | `.prMat` | path taken | V |
+|---|---|---|---|---|
+| `delta` (default) | — | — | **C** `.se^2 * n` | 0.469793 |
+| `Hawkins` | set | — | **B** `4*var(h1)*(n-1)/n` | 0.818548 |
+
+(`auto`, `delta`, `delta_quad`, `Hawkins`, `bootstrap` are the accepted values;
+`Fisher_z` is not one, despite being the transform name used elsewhere.)
+
+**This gives the cleanest possible demonstration of the defect.** The two fits
+carry variances differing by 74%, and should give:
+
+| `method` | correct power at n=200, r1=0.3 | `power()` returns |
+|---|---|---|
+| `delta` | 0.99994132 | 0.99144536 |
+| `Hawkins` | 0.99271250 | 0.99144536 |
+
+Bit-identical output from a 74% difference in variance. Worth an xfail
+assertion in exactly this form -- it fails for one reason only.
+
+---
+
+### OPEN-26 · The asymmetric TOST acceptance region is centred at 0.96, not 0.95
+
+**Status:** OPEN · **Found:** 0.31.41 · **Affects STAGE_P1_DESIGN.md Sec.7 (tiered B) and the meaning of "certified"**
+
+Found by mis-predicting the smoke test for
+`check_spearman_zse_calibration.R`: cells were expected to read INCONCLUSIVE at
+B = 1,000 and several read CERTIFIES instead. The verdict code is correct. The
+prediction was wrong, and working out why exposed the operating characteristic.
+
+With `delta_under = 0.01` and `delta_over = 0.03`, the equivalence region is
+`(0.940, 0.980)` -- width 0.04, **midpoint 0.960**. Nominal coverage 0.950 is
+not at the centre of the region it is being tested against; it sits a quarter
+of the way up from the floor.
+
+Exact binomial certification probability (Wilson interval contained in the
+region), by TRUE coverage and B:
+
+| true | B=1,000 | B=2,500 | B=5,000 | B=10,000 | B=25,000 |
+|---|---|---|---|---|---|
+| 0.940 | 0.0232 | 0.0218 | 0.0250 | 0.0241 | 0.0245 |
+| 0.945 | 0.0909 | 0.1674 | 0.3235 | 0.5635 | 0.9229 |
+| **0.950** | **0.2606** | **0.5601** | **0.8714** | **0.9923** | **1.0000** |
+| 0.955 | 0.5357 | 0.9098 | 0.9977 | 1.0000 | 1.0000 |
+| 0.960 | 0.7872 | 0.9955 | 1.0000 | 1.0000 | 1.0000 |
+| 0.970 | 0.5956 | 0.9139 | 0.9954 | 1.0000 | 1.0000 |
+| 0.980 | 0.0329 | 0.0305 | 0.0270 | 0.0259 | 0.0259 |
+
+**The test itself is sound.** At both boundaries certification probability is
+0.022-0.033, i.e. bounded by alpha/2 as an intersection-union test requires
+(Berger 1982). Nothing here is a defect in the framework.
+
+Two consequences that are NOT currently written down:
+
+**1. Over-covering cells certify more easily than correct ones.** At B = 2,500 a
+cell whose true coverage is 0.970 certifies with probability 0.914; a
+perfectly calibrated cell at 0.950 certifies with probability 0.560. The
+ordering is not monotone in |coverage - 0.95| -- it is monotone in
+|coverage - 0.96|. **"Certified" therefore means "inside an interval centred at
+0.96", not "well calibrated", and the campaign write-up must not elide the
+difference.**
+
+This bears directly on OPEN-24, and is no longer hypothetical. The P.1.A
+calibration run (LONI R 4.5.0, B = 100,000 x 18 cells) returned **CERTIFIES for
+all 18 spearman cells**, with coverage 0.951-0.957. The cells carrying the
+largest SE error -- rho_S = 0.5, where `.bw_se` overstates the sampling SD by
+2.6% -- returned the HIGHEST coverage (0.954-0.957) and therefore the most
+comfortable certifications. **Spearman certifies most easily precisely where
+its variance formula is worst.** A defect that buys certification speed is the
+worst kind to leave undocumented.
+
+**2. The screening tier is budgeted for defective cells, not correct ones.**
+Sec.7 screens every cell at B = 2,500 and escalates those that neither certify
+nor fail to B = 10,000. At B = 2,500 a *perfectly calibrated* cell escalates
+44% of the time. The escalation rate is therefore driven by the width of the
+region relative to Wilson width, not by how many cells are defective. Minimum B
+for a cell to certify with the stated probability:
+
+| true coverage | 80% certify | 95% certify |
+|---|---|---|
+| 0.945 | 20,000 | 40,000 |
+| **0.950** | **5,000** | **8,000** |
+| 0.952 | 3,000 | 5,000 |
+| 0.955 | 2,000 | 3,000 |
+| 0.960 | 1,500 | 2,000 |
+
+A correct cell needs B = 8,000 to certify with 95% probability, and the Sec.7
+cap of B = 25,000 cannot certify a cell at 0.945 with better than 92%
+probability. Both are legitimate outcomes for an equivalence test, but the B
+tiers should be chosen against this table rather than against intuition, and
+Sec.7's expected escalation volume should be recomputed.
+
+**Proposed action:** no change to the margins -- they encode a real asymmetric
+tolerance and were chosen deliberately. Add the operating-characteristic table
+to STAGE_P1_DESIGN.md Sec.7, restate the B tiers against it, and add an
+explicit sentence that CERTIFIED does not imply calibrated. Reproduce with the
+`pc()` helper in `corrInferMC/scratch/check_spearman_zse_calibration.R`.

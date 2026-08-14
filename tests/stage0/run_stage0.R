@@ -147,7 +147,7 @@ if (!REGISTRY_OK) {
 # FAIL-CLOSED: a gate that passes while running zero checks is worse than no
 # gate. Require a minimum assertion count and a minimum measure count, so a
 # silently-empty assertions file halts the build instead of clearing it.
-MIN_ASSERTIONS <- 86L
+MIN_ASSERTIONS <- 100L   # raised from 86 at 0.31.42 (+5 published, +2 OPEN-25 regression)
 MIN_MEASURES   <- 23L
 
 # All gating logic lives in s0_gate() so there is exactly one definition of

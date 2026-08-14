@@ -489,23 +489,35 @@ power.corr_fit <- function(x, n = NULL, r0 = 0, r1 = NULL, alpha = NULL,
                          class="corr_power"))
     }
 
-    # -- MCC: exact path -------------------------------------------------------
+    # -- MCC: variance-based path (OPEN-25) ------------------------------------
     if (identical(x$.measure, "mcc") && !is.null(x$.dphi)) {
-        vv   <- .mcc_var_from_fit(x)
+        # OPEN-25 defect 2: this previously read `vv$V_simple` / `vv$V_Fisher`
+        # from `.mcc_var_from_fit()`, which returns a NUMERIC SCALAR, not a list.
+        # `$` on an atomic vector is an error in R; it never raised only because
+        # `.compute_power_exact()` was a stub that never forced either argument.
+        # Fix the contract FIRST -- fixing the stub alone makes power() error on
+        # every mcc fit.
+        # NOTE: do NOT route this through .compute_power_from_V(). That helper
+        # forms SE = sqrt(V/n) on the ORIGINAL scale and then divides an atanh()
+        # numerator by it, with no (1 - r^2) Jacobian -- the OPEN-22 scale
+        # mismatch. V here is the asymptotic variance of MCC on the original
+        # scale, so the Fisher-scale SE is SE/(1 - r1^2).
+        V    <- .mcc_var_from_fit(x)
         r1_u <- r1_use;  r0_u <- r0
-        pwr  <- .compute_power_exact(r1_u, r0_u, n_use,
-                                     vv$V_simple, vv$V_Fisher, alpha_use, scale, ha)
+        pwr  <- .mcc_power_from_V(V, n_use, r0_u, r1_u, alpha_use, ha)
+        vsrc <- "mcc_delta"
         if (is.na(pwr)) {
+            # Honest fallback: name the arithmetic that ran, not the branch taken.
             za2   <- qnorm(1-alpha_use/if(ha=="two-sided")2 else 1)
             delta <- abs(atanh(r1_u)-atanh(r0_u))*sqrt(pmax(n_use-3,1))
             pwr   <- switch(ha,"two-sided"=pnorm(delta-za2)+pnorm(-delta-za2),
                             pnorm(delta-za2))
+            vsrc  <- "Fisher_z_approx"
         }
         return(structure(list(power=pwr,n=n_use,r0=r0,r1=r1_use,
                               alpha=alpha_use,scale=scale,ha=ha,
                               measure=x$.measure,estimand=x$.estimand,
-                              variance_src=if(!is.null(x$.dphi))"exact"
-                                           else"Fisher_z_approx"),
+                              variance_src=vsrc),
                          class="corr_power"))
     }
 
@@ -581,22 +593,21 @@ size.corr_fit <- function(x, power=0.80, r0=0, r1=NULL, alpha=NULL,
                               variance_src="chi2_ncp",df=df),class="corr_size"))
     }
 
-    # MCC exact
+    # MCC: variance-based path (OPEN-25) -- same broken contract as power()
     if (identical(x$.measure, "mcc") && !is.null(x$.dphi)) {
-        vv<-suppressWarnings(.mcc_var_from_fit(x))
-        pf<-function(n_try) .compute_power_exact(r1_use,r0,n_try,
-                             vv$V_simple,vv$V_Fisher,alpha_use,scale,ha)
+        V <-suppressWarnings(.mcc_var_from_fit(x))   # NUMERIC SCALAR, not a list
+        pf<-function(n_try) .mcc_power_from_V(V,n_try,r0,r1_use,alpha_use,ha)
         n_lo<-2L; n_hi<-10L
-        for(i in seq_len(30)){if(pf(n_hi)>=power)break;n_hi<-n_hi*2L}
+        for(i in seq_len(30)){p<-pf(n_hi); if(is.na(p)||p>=power)break;n_hi<-n_hi*2L}
         for(i in seq_len(60)){
             nm<-as.integer((n_lo+n_hi)/2)
-            if(pf(nm)<power)n_lo<-nm else n_hi<-nm
+            p<-pf(nm); if(is.na(p)||p<power)n_lo<-nm else n_hi<-nm
             if(n_hi-n_lo<=1L)break }
         return(structure(list(n=n_hi,power=power,power_achieved=pf(n_hi),
                               r0=r0,r1=r1_use,alpha=alpha_use,
                               scale=scale,ha=ha,
                               measure=x$.measure,estimand=x$.estimand,
-                              variance_src="exact"),class="corr_size"))
+                              variance_src="mcc_delta"),class="corr_size"))
     }
 
     # Generic
