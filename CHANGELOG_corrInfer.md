@@ -38,6 +38,77 @@ changelog documents the prior codebase through v3.2.0 (2026-05-18).
 
 ---
 
+## [0.31.43] — 2026-08-16 · A citation carrying five fields of detail rested on two fields of evidence
+
+Documentation only. No R source changed; no Stage 0 assertion added or removed.
+
+### Reference 5 was a confabulated citation
+
+`R/00_corrInfer_package.R` and the bibliography both carried:
+
+> Hawkins DM. A U-statistic approach to multivariate cluster analysis. In: Fisher
+> NI, editor. *Statistics and Computing*. Berlin: Springer; 1989.
+
+No such work exists. The sole provenance is a comment in `Single case.R` in
+`github.com/yukiitaya/MCC` — *"method following the U-statistic theory proposed by
+Hawkins (1989)"* — a surname and a year. The title belongs to the subject area of
+**D.M.** Hawkins, a different statistician; "Fisher NI (ed.)" appears to be a
+corruption of *Fisher's Z*; *Statistics and Computing* is a Springer journal founded
+in 1991, two years after the cited date.
+
+The real source is **Hawkins DL**, *Am Stat* 1989;43(4):235–7, and the
+identification is evidential, not inferred — Itaya's `var_U` line is eq. (3.1) term
+for term:
+
+$$\tau_F^2 = \frac{1}{4(1-\rho^2)^2}\{(m_{40}+2m_{22}+m_{04})\rho^2 - 4(m_{31}+m_{13})\rho + 4m_{22}\}$$
+
+**A free Stage 0 assertion falls out of this.** Under bivariate normality
+$m_{22}=1+2\rho^2$, $m_{40}=m_{04}=3$, $m_{31}=m_{13}=3\rho$, so $\tau_F^2 = 1$ for
+every $\rho$. The Hawkins estimator must therefore reproduce the Fisher-z SE on BVN
+data — no simulation, and it exercises the path OPEN-17 and the 0.31.38
+method-aliasing defect both touched.
+
+`R/00_corrInfer_package.R` still carries the wrong initials and the invented title.
+**Not fixed here** — this round changes no R source. Logged in
+`docs/HANDOFF_SUPPLEMENT_bibliography_20260814.md` §1.
+
+### Bibliography verified against artefacts
+
+| | |
+|---|---|
+| entries verified against a retrieved copy | 54 of 59 |
+| still `[U]` | 18, 33, 40, 46 — and 5, pending the package-file fix |
+| citations wrong, not merely unverified | 12, 29, 56 |
+| right work, wrong version, now annotated | 3, 13, 19, 50, 57, and formerly 12, 22 |
+
+Ref 18 (Bradley) is the one absence with live methodological weight: the
+0.925–0.975 coverage band in `STAGE_P1_DESIGN.md` traces to it, so that band is
+currently uncited. Patched in place, so every pre-existing annotation survives.
+
+### New documents
+
+- `docs/REPORT_bibliography_acquisition_audit_20260813.md` — the evidence behind
+  every `[V]`. Without it the verification marks are an unsupported claim.
+- `docs/reference_equations.md` — transcription worksheet, 774 rows across 50
+  sources, priority-ranked P1–P5. Four equations transcribed and verified against
+  page images. Safe to commit: formulae are not copyrightable subject matter,
+  prose is, and this file contains no source prose.
+- `docs/HANDOFF_SUPPLEMENT_bibliography_20260814.md` — open items, the ZIP-not-PDF
+  format trap, method notes.
+- `docs/HANDOFF_0_31_42.md` — untracked since that round; included rather than left
+  to drift.
+
+### Two counts are lower bounds, not censuses
+
+The 495 equations are end-of-line tags in a text layer; several papers carry
+display maths the layer omits entirely, and **[35] Fleiss, Cohen & Everitt — the
+large-sample SE of kappa — reports zero.** The 279 regions are what a detector
+found; the $\omega$ expression on archive p.9 of Brown, Cai & DasGupta was
+transcribed from the full-page scan and is not among them. Work the remaining
+papers from the full-page scans; use the crops to navigate.
+
+---
+
 ## [0.31.42] — 2026-08-13 · Four measures shared one power formula; now they don't
 
 ### OPEN-24 — measure-specific `power.corr_fit` handlers restored as decorators
