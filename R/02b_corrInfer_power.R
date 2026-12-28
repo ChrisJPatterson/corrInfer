@@ -441,7 +441,14 @@ power_curve <- function(x, n_seq = NULL, r0 = 0, r1 = NULL,
         measure <- x$.measure %||% "unknown"
         V_ex <- if (isTRUE(measure == "mcc")) .mcc_var_from_fit(x) else NULL
 
-        if (!is.null(V_ex) && is.finite(V_ex)) {
+        if (isTRUE(measure %in% .TAU_FAMILY)) {
+            # [0.32.2] Same arithmetic as power(); this used a generic Fisher z.
+            pwr_fn <- function(n)
+                power.corr_fit(x, n = n, r0 = r0, r1 = r1_use, alpha = alpha,
+                               ha = ha)$power
+            vsrc <- power.corr_fit(x, n = n_seq[1L], r0 = r0, r1 = r1_use,
+                                   alpha = alpha, ha = ha)$variance_src
+        } else if (!is.null(V_ex) && is.finite(V_ex)) {
             pwr_fn <- function(n)
                 .compute_power_from_V(V_ex, n, r0, r1_use, alpha, scale, ha)
             vsrc <- "exact"
@@ -481,11 +488,16 @@ power_curve <- function(x, n_seq = NULL, r0 = 0, r1 = NULL,
 print.corr_power <- function(x, digits = 4, ...) {
     cat(sprintf("Power analysis — %s (%s)\n",
                 x$measure %||% "?", x$estimand %||% "?"))
-    cat(sprintf("  H0: rho = %-8.*f  H1: rho = %-8.*f  [%s]\n",
-                digits, x$r0, digits, x$r1, x$ha))
+    s <- if (identical(x$estimand, "AUC")) "AUC" else "rho"
+    cat(sprintf("  H0: %s = %-8.*f  H1: %s = %-8.*f  [%s]\n",
+                s, digits, x$r0, s, digits, x$r1, x$ha))
     cat(sprintf("  n = %-6d  alpha = %.*f\n", x$n, digits, x$alpha))
     cat(sprintf("  Power     : %.*f\n", digits, x$power))
     cat(sprintf("  Variance  : %s\n", x$variance_src %||% "unknown"))
+    if (!is.null(x$margins_src))
+        cat(sprintf("  Margins   : %s\n", x$margins_src))
+    if (isTRUE(is.finite(x$mc_se)))
+        cat(sprintf("  Simulated : %d runs, Monte Carlo SE %.4f\n", x$nsim, x$mc_se))
     invisible(x)
 }
 
@@ -493,13 +505,18 @@ print.corr_power <- function(x, digits = 4, ...) {
 print.corr_size <- function(x, digits = 0, ...) {
     cat(sprintf("Sample size — %s (%s)\n",
                 x$measure %||% "?", x$estimand %||% "?"))
-    cat(sprintf("  H0: rho = %-8.*f  H1: rho = %.*f  [%s]\n",
-                4, x$r0, 4, x$r1, x$ha))
+    s <- if (identical(x$estimand, "AUC")) "AUC" else "rho"
+    cat(sprintf("  H0: %s = %-8.*f  H1: %s = %.*f  [%s]\n",
+                s, 4, x$r0, s, 4, x$r1, x$ha))
     cat(sprintf("  Target power: %.4f  alpha = %.4f\n",
-                x$power_target, x$alpha))
+                x$power_target %||% x$power, x$alpha))
     cat(sprintf("  n required  : %d\n", x$n))
     cat(sprintf("  Achieved    : %.4f\n", x$power_achieved))
     cat(sprintf("  Variance    : %s\n", x$variance_src %||% "unknown"))
+    if (!is.null(x$margins_src))
+        cat(sprintf("  Margins     : %s\n", x$margins_src))
+    if (isTRUE(is.finite(x$mc_se)))
+        cat(sprintf("  Simulated   : %d runs, Monte Carlo SE %.4f\n", x$nsim, x$mc_se))
     invisible(x)
 }
 
@@ -542,7 +559,7 @@ tidy.corr_size <- function(x, ...) {
         r1             = x$r1,
         n              = x$n,
         alpha          = x$alpha,
-        power_target   = x$power_target,
+        power_target   = x$power_target %||% x$power,
         power_achieved = x$power_achieved,
         ha             = x$ha,
         variance_src   = x$variance_src %||% NA_character_

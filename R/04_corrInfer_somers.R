@@ -288,8 +288,15 @@ corr_somers_d <- function(x,
     # .se as NA -- the documented default was non-functional. Phase P
     # could not have found this: .fit_method_guard() forced these
     # measures to delta, so the harness never called them by default.
-    # delta is the analytic default; Hawkins and bootstrap are alternatives.
-    if (identical(method, "auto")) method <- "delta"
+    # [0.32.1] B-58: "auto" now resolves to Hawkins, NOT delta. The delta
+    # branch below propagates the tau_b SE as SE(D) ~ SE(tau_b)*sqrt(H/Gbar),
+    # and the tau_b SE it starts from is the no-ties null variance, so
+    # Somers' d inherits both of that formula's defects. corr_gk_gamma() in
+    # this same file already resolves "auto" to Hawkins; this makes the two
+    # consistent. The proper analytic route is Cliff & Charlin (1991)
+    # eq. (19), which needs the sigma machinery of their eq. (10)/(15) and is
+    # a larger build -- see claude/patch_draft_tau_variance.md v4 section 4.
+    if (identical(method, "auto")) method <- "Hawkins"
     transform   <- match.arg(transform)
     .check_retired_method(method, "corr_somers()")
     ha       <- match.arg(ha)
@@ -431,6 +438,7 @@ corr_somers_d <- function(x,
         .H         = H_bar,
         .data_hash = data_hash
     )
+    fit$.margins <- .obs_margins(xv, yv)   # [0.32.2] planning input for power()/size()
     # Supplementary stored quantities
     fit$.D_yx    <- cs$D_yx
     fit$.D_xy    <- cs$D_xy

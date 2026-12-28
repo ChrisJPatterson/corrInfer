@@ -11,8 +11,8 @@
 #   r_pb = Pearson r(X, Y) where X is binary 0/1 (or any two-value coding)
 #   Equivalent form: r_pb = (Ybar\u2081 - Ybar\u2080) / s_Y \u00b7 \u221a(p\u00b7q)
 #     where Ybar\u2081 = mean(Y|X=1), Ybar\u2080 = mean(Y|X=0), p = n\u2081/n, q = 1-p
-#   SE: 1/\u221a(n-3) on Fisher z scale (identical to Pearson r SE)
-#   CI: atanh(r_pb) \u00b1 z_{\u03b1/2}/\u221a(n-3), back-transformed via tanh
+#   SE: influence function of the correlation (X is binary, so not 1/\u221a(n-3))
+#   CI: atanh(r_pb) \u00b1 z_{\u03b1/2}\u00b7SE/(1-r_pb\u00b2), back-transformed via tanh
 #   compare() paired: Zou's method (via stored z_se + CI)
 #
 # -- Biserial r (r_bis) --------------------------------------------------------
@@ -22,13 +22,9 @@
 #   Key property: |r_bis| > |r_pb| always; r_bis can exceed \u00b11
 #     (valid because \u03c1 is a latent, not observed, correlation)
 #   Relationship: r_pb = r_bis \u00b7 \u03c6(\u03b3) / \u221a(p\u00b7q)  \u2190 exact inversion
-#   Delta-method SE via two sources of uncertainty (r_pb and p_hat):
-#     SE\u00b2(r_bis) = (\u2202/\u2202r_pb)\u00b2 \u00b7 Var(r_pb) + (\u2202/\u2202p)\u00b2 \u00b7 Var(p)
-#     \u2202r_bis/\u2202r_pb = \u221a(pq)/\u03c6(\u03b3)  [= r_bis/r_pb]
-#     \u2202r_bis/\u2202p    = r_pb \u00b7 dg/dp,  g(p) = \u221a(pq)/\u03c6(qnorm(p))
-#     dg/dp = (1-2p)/(2\u221a(pq)\u00b7\u03c6(\u03b3)) + \u221a(pq)\u00b7\u03b3/\u03c6(\u03b3)\u00b2  [verified analytically]
-#     Var(r_pb) = (1-r_pb\u00b2)\u00b2/(n-3)  [Fisher z approximation]
-#     Var(p)    = p\u00b7q/n
+#   SE from the influence function of r_pb g(p), g(p) = \u221a(pq)/\u03c6(qnorm(p)):
+#     IF_i = g(p) [z_x z_y - r_pb (z_x^2 + z_y^2)/2] + r_pb g'(p) (x_i - p)
+#     g'(p) = (1-2p)/(2\u221a(pq)\u00b7\u03c6(\u03b3)) + \u221a(pq)\u00b7\u03b3/\u03c6(\u03b3)\u00b2  [verified analytically]
 #   Note: CI is NOT via Fisher z (r_bis is not bounded by \u00b11); use normal CI
 #   compare() paired: per-obs influence scores in .h1_A (see #6)
 #
@@ -175,25 +171,37 @@
     r_pb   <- if (var_x > 0 && var_y > 0) cov_xy / sqrt(var_x * var_y)
               else NA_real_
 
-    # Fisher z SE: 1/sqrt(n_eff - 3)  [same as Pearson r]
+    # [0.32.4] B-118. SE from the influence function of the correlation,
+    #   IF_i = z_x z_y - r (z_x^2 + z_y^2)/2,
+    # which holds for a binary X. 1/sqrt(n - 3) assumes a bivariate normal pair
+    # and was off by up to 19% here.
     n_eff <- inp$n_eff
-    se_z  <- if (!is.na(r_pb) && n_eff > 3) 1 / sqrt(n_eff - 3) else NA_real_
-    se    <- if (!is.na(se_z) && !is.na(r_pb)) se_z * (1 - r_pb^2) else NA_real_
+    if_pb <- NULL;  se <- NA_real_;  se_z <- NA_real_
+    if (!is.na(r_pb)) {
+        z_x   <- (x01 - mu_x) / sqrt(var_x)
+        z_y   <- (y   - mu_y) / sqrt(var_y)
+        if_pb <- z_x*z_y - r_pb*(z_x^2 + z_y^2)/2
+        if (n_eff > 3) {
+            se <- sqrt(sum(w * if_pb^2) / W / (n_eff - 3))
+            if (abs(r_pb) < 1) se_z <- se / (1 - r_pb^2)
+        }
+    }
 
     # Group means and pooled SD for display
     mu1 <- if (length(inp$y1) > 0) mean(inp$y1) else NA_real_
     mu0 <- if (length(inp$y0) > 0) mean(inp$y0) else NA_real_
     s_y <- sd(y)
 
-    list(r_pb=r_pb, se=se, z_se=se_z, mu1=mu1, mu0=mu0, s_y=s_y)
+    list(r_pb=r_pb, se=se, z_se=se_z, mu1=mu1, mu0=mu0, s_y=s_y, if_pb=if_pb)
 }
 
 
 #' Fit a point-biserial r inference object
 #'
 #' Computes Pearson r between a binary group indicator X (any two-value coding)
-#' and a continuous outcome Y. Inference via Fisher z transformation, identical
-#' to Pearson r with n replaced by the effective n (Kish n_eff for weighted).
+#' and a continuous outcome Y. The interval is built on
+#' the Fisher z scale, with an SE from the influence function because X is binary
+#' (Kish n_eff for weighted data).
 #'
 #' @param x     Binary vector or column name
 #' @param y     Continuous vector or column name
@@ -262,6 +270,7 @@ corr_point_biserial <- function(x, y=NULL, data=NULL, alpha=0.05,
         .ci_lower  = ci_lower,
         .ci_upper  = ci_upper,
         .h1_A      = NULL,   # Zou-based paired via stored z_se
+        .if_obs    = if (!is.null(st$if_pb)) inp$w_norm * st$if_pb else NULL,
         .h1_B      = NULL,
         .h1_C      = NULL,
         .data_hash = inp$data_hash
@@ -313,21 +322,13 @@ corr_point_biserial <- function(x, y=NULL, data=NULL, alpha=0.05,
 #'
 #' r_bis = r_pb \u00b7 g(p)  where g(p) = \u221a(pq)/\u03c6(\u03a6\u207b\u00b9(p))
 #'
-#' Delta-method SE propagates uncertainty through both r_pb and p_hat:
-#'   Var(r_bis) \u2248 (\u2202r_bis/\u2202r_pb)\u00b2 \u00b7 Var(r_pb) + (\u2202r_bis/\u2202p)\u00b2 \u00b7 Var(p)
-#'             = g(p)\u00b2 \u00b7 (1-r_pb\u00b2)\u00b2/(n-3) + r_pb\u00b2 \u00b7 g'(p)\u00b2 \u00b7 p\u00b7q/n
-#'
-#' Cov(r_pb, p_hat) \u2248 0 for large n (asymptotic independence of Pearson r
-#' and marginal proportion for random binary X).
+#' SE from the per-observation influence values (n-vector, stored in .h1_A):
+#'   IF_i(r_pb)  = z_x z_y - r_pb (z_x^2 + z_y^2)/2
+#'   IF_i(r_bis) = g(p) IF_i(r_pb) + r_pb g'(p) (x_i - p)
+#'   SE = sd(IF)/\u221an
 #'
 #' CI: normal approximation directly on r_bis scale (not Fisher z \u2014 r_bis
 #' is not bounded by \u00b11, so atanh is inappropriate; warn if |r_bis| > 1).
-#'
-#' Per-observation influence scores for paired compare:
-#'   IF_i(r_bis) \u2248 g(p) \u00b7 IF_i(r_pb) + r_pb \u00b7 g'(p) \u00b7 (x_i - p) / n
-#'   where IF_i(r_pb) = [(x_i-p)(y_i-ybar) - r_pb\u00b7(x_i-p)\u00b2/2] / [(n-1)\u00b7s_x\u00b7s_y]
-#'     (standard Pearson r influence function on standardised scale)
-#'   Stored in .h1_A; SE check: \u221a(\u03a3 h1\u00b2/(n-1)) \u2248 SE(r_bis)
 #'
 #' @param inp  Output of .parse_biserial()
 #' @return Named list: r_bis, r_pb, se, p_hat, g, dg_dp, h1_A
@@ -344,26 +345,14 @@ corr_point_biserial <- function(x, y=NULL, data=NULL, alpha=0.05,
     sc    <- .bis_scale(p_hat)
     r_bis <- r_pb * sc$g
 
-    # Delta-method variance (two components, Cov \u2248 0)
-    var_rpb  <- (1 - r_pb^2)^2 / max(inp$n_eff - 3, 1)
-    var_p    <- p_hat * (1 - p_hat) / n
-    var_rbis <- (sc$g)^2 * var_rpb + (r_pb * sc$dg_dp)^2 * var_p
-    se       <- sqrt(max(0, var_rbis))
-
-    # Per-observation influence scores
-    # IF_i(r_pb) = (z_x_i * z_y_i - r_pb * z_x_i^2) / (n - 1)
-    # where z_x = (x - p_hat)/s_x, z_y = (y - mu_y)/s_y
-    W    <- sum(w)
-    mu_y <- sum(w * y) / W
-    s_x  <- sqrt(p_hat * (1 - p_hat))   # SD of Bernoulli
-    s_y  <- sqrt(sum(w * (y - mu_y)^2) / W)
-    z_x  <- (x01 - p_hat) / s_x
-    z_y  <- (y   - mu_y)  / s_y
-
-    if_pb <- (z_x * z_y - r_pb * z_x^2) / (n - 1)
-    if_p  <- (x01 - p_hat) / n              # IF of p_hat
-
-    h1_A <- sc$g * if_pb + r_pb * sc$dg_dp * if_p
+    # [0.32.4] B-118. Influence function of r_bis = r_pb g(p). It carries the
+    # covariance of r_pb and p_hat, which is not zero away from p = 1/2, and does
+    # not treat X as normal; the two-term variance used until 0.32.3 did both.
+    # Scale: SE = sqrt(sum(h1^2) / (n (n - 1))), as for the other measures.
+    if_bis <- sc$g * st$if_pb + r_pb * sc$dg_dp * (x01 - p_hat)
+    se     <- if (inp$n_eff > 3)
+                  sqrt(sum(w * if_bis^2) / sum(w) / (inp$n_eff - 3)) else NA_real_
+    h1_A   <- w * if_bis
 
     list(r_bis=r_bis, r_pb=r_pb, se=se, p_hat=p_hat,
          g=sc$g, dg_dp=sc$dg_dp, h1_A=h1_A)
@@ -500,8 +489,8 @@ corr_biserial <- function(x, y=NULL, data=NULL, alpha=0.05,
 
 #' Compute DeLong V-vectors for rank-biserial r (= 2\u00b7AUC - 1)
 #'
-#' V1i = (1/n0) \u03a3j 1{y1i > y0j}   (proportion of group-0 obs beaten by obs i)
-#' V0j = (1/n1) \u03a3i 1{y1i > y0j}   (proportion of group-1 obs that beat obs j)
+#' V1i = (1/n0) \u03a3j 1{y1i > y0j} + 1/2 ties   (proportion of group-0 obs beaten by obs i)
+#' V0j = (1/n1) \u03a3i 1{y1i > y0j} + 1/2 ties   (proportion of group-1 obs that beat obs j)
 #'
 #' DeLong (1988) SE formula:
 #'   SE\u00b2(AUC) = Var(V1)/n1 + Var(V0)/n0
@@ -521,15 +510,20 @@ corr_biserial <- function(x, y=NULL, data=NULL, alpha=0.05,
 #'         se_auc, se_rb, h1_A (n1-vec), h1_B (n0-vec), h1_full (n-vec)
 #' @noRd
 .delong_V <- function(y1, y0, g1_idx, n) {
+    # [0.32.3] B-106: a tied pair scores 1/2, not 0. Scoring it 0 biased AUC and
+    # r_rb downward by half the tie probability, and swapping the two groups
+    # did not flip the sign.
     n1 <- length(y1);  n0 <- length(y0)
     # U = \u03a3i \u03a3j 1{y1i > y0j}
-    U   <- sum(outer(y1, y0, ">"))
+    U   <- sum(outer(y1, y0, ">")) + 0.5 * sum(outer(y1, y0, "=="))
     AUC <- U / (n1 * n0)
     r_rb <- 2 * AUC - 1
 
     # V-vectors (per-obs proportions)
-    V1 <- vapply(seq_len(n1), function(i) mean(y1[i] > y0), numeric(1L))
-    V0 <- vapply(seq_len(n0), function(j) mean(y1 > y0[j]), numeric(1L))
+    V1 <- vapply(seq_len(n1), function(i) mean((y1[i] > y0) + 0.5 * (y1[i] == y0)),
+                 numeric(1L))
+    V0 <- vapply(seq_len(n0), function(j) mean((y1 > y0[j]) + 0.5 * (y1 == y0[j])),
+                 numeric(1L))
 
     # DeLong SE
     se_auc <- sqrt(var(V1)/n1 + var(V0)/n0)
@@ -687,7 +681,7 @@ corr_rank_biserial <- function(x, y=NULL, data=NULL, alpha=0.05,
 #'
 #' SE formula:
 #'   h1_diff_i = h1_A_i1 - h1_A_i2
-#'   SE = \u221a(\u03a3_i h1_diff_i\u00b2 / (n-1))   [sample-SD style]
+#'   SE = \u221a(\u03a3_i h1_diff_i\u00b2 / (n(n-1)))
 #'
 #' This is the standard nonparametric influence-function SE for a paired
 #' difference of smooth statistics (cf. \u03c4_c, polyserial).
@@ -707,7 +701,7 @@ corr_rank_biserial <- function(x, y=NULL, data=NULL, alpha=0.05,
 
     h1_diff <- fit1$.h1_A - fit2$.h1_A
     est     <- fit1$.estimate - fit2$.estimate
-    SE      <- sqrt(sum(h1_diff^2) / (n - 1))  # SD-style (n-1 denominator)
+    SE      <- sqrt(sum(h1_diff^2) / (n * (n - 1)))
 
     za2 <- qnorm(1 - alpha/2)
     p   <- switch(ha,

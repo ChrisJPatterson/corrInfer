@@ -129,22 +129,29 @@
     Cb   <- 2 * s_x * s_y / d
     CCC  <- r * Cb   # = 2*cov_xy / d
 
-    # Fisher z SE (Lin 1989)
-    z_se <- if (n_eff > 2) 1 / sqrt(n_eff - 2) else NA_real_
+    # [0.32.4] B-117. Variance of atanh(CCC) under bivariate normality, from
+    # Lin, L. I. (1989). A concordance correlation coefficient to evaluate
+    # reproducibility. Biometrics, 45(1), 255-268, with the last two coefficients
+    # corrected from the printed 4 and 2 to 2 and 1/2 (checked by simulation,
+    # register A-194). Written with Cb = CCC/r so that r = 0 is not special.
+    # Until 0.32.3 this was 1/sqrt(n - 2), which is right only when Cb = 1.
+    u2   <- (mu_x - mu_y)^2 / (s_x * s_y)
+    q2   <- 1 - CCC^2
+    vz   <- (1 - r^2) * Cb^2 / q2 +
+            2 * CCC^2 * Cb * (1 - CCC) * u2 / q2^2 -
+            CCC^2 * Cb^2 * u2^2 / (2 * q2^2)
+    z_se <- if (n_eff > 2 && is.finite(vz) && vz > 0) sqrt(vz / (n_eff - 2))
+            else NA_real_
     se   <- if (!is.na(z_se)) z_se * (1 - CCC^2) else NA_real_
 
-    # h\u2081 influence scores (delta method on product CCC = r * Cb)
-    z_x  <- (x - mu_x) / s_x;  z_y <- (y - mu_y) / s_y
-    h1_r <- z_x*z_y - r*(z_x^2 + z_y^2)/2
-
-    dCb_dvx    <- Cb * (var_y - var_x - (mu_x-mu_y)^2) / d
-    dCb_dvy    <- Cb * (var_x - var_y - (mu_x-mu_y)^2) / d
-    dCb_dmudif <- -4*s_x*s_y*(mu_x-mu_y) / d^2
-    if_vx  <- ((x-mu_x)^2 - var_x) / n
-    if_vy  <- ((y-mu_y)^2 - var_y) / n
-    if_mud <- ((x-mu_x) - (y-mu_y)) / n
-    h1_Cb  <- dCb_dvx*if_vx + dCb_dvy*if_vy + dCb_dmudif*if_mud
-    h1_A   <- Cb*h1_r + r*h1_Cb
+    # Per-observation influence values of CCC = 2 cov / d, on the scale
+    # .paired_ccc() expects: SE = sqrt(sum(h1^2) / (n (n - 1))).
+    # [0.32.4] Until 0.32.3 the Cb part was divided by n and the r part was not,
+    # so the Cb part vanished from paired comparisons.
+    dx   <- x - mu_x;  dy <- y - mu_y
+    h1_A <- w * (2 * (dx*dy - cov_xy) -
+                 CCC * (dx^2 - var_x + dy^2 - var_y +
+                        2 * (mu_x - mu_y) * (dx - dy))) / d
 
     list(CCC=CCC, r=r, Cb=Cb, mu_x=mu_x, mu_y=mu_y,
          s_x=s_x, s_y=s_y, z_se=z_se, se=se, h1_A=h1_A)
@@ -159,7 +166,8 @@
 #' Unlike Pearson r, CCC penalises systematic bias: two methods that produce
 #' perfectly correlated but shifted/scaled measurements have CCC < \u03c1.
 #'
-#' CI via Fisher z (atanh), SE = 1/\u221a(n\u22122), following Lin (1989).
+#' CI via Fisher z (atanh) with Lin's (1989) normal-theory variance, its printed
+#' coefficients corrected. For clearly non-normal data use \code{method = "bootstrap"}.
 #' compare() paired via h\u2081 influence scores in .h1_A.
 #'
 #' @param x     Continuous numeric vector or column name

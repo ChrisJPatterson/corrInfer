@@ -826,6 +826,8 @@ parse_mcc_input <- function(data        = NULL,
         .h1_A         = h1_A,
         .h1_B         = h1_B,
         .h1_C         = h1_C,
+        .if_obs       = if (inp$has_obs)
+                            .if_table(dphi, TRUTH, PRED, nClass, w_use) else NULL,
         # Data provenance
         .conf_mat     = confMat,
         .data_hash    = dhash,

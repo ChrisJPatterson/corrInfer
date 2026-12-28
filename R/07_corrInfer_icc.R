@@ -34,9 +34,8 @@
 #     F_obs = MSB/MSW ~ F(n\u22121, n(k\u22121))
 #     CI: [(F_L \u2212 1)/(F_L + k\u22121), (F_U \u2212 1)/(F_U + k\u22121)]
 #   ICC(3,1): same form with F_obs = MSB/MSE ~ F(n\u22121, (n\u22121)(k\u22121))
-#   ICC(2,1): McGraw & Wong (1996) eq. 23-24 (accounts for rater variance)
-#     c = k\u00b7(MSC \u2212 MSE)/MSE
-#     CI: [n\u00b7(F_L\u22121)/(n\u00b7F_L + c), n\u00b7(F_U\u22121)/(n\u00b7F_U + c)]
+#   ICC(2,1): Satterthwaite F interval, Shrout & Fleiss 1979 eq. (7);
+#     the same interval is in McGraw & Wong 1996 Table 7
 #   Average-score (x,k) CI: transform via Spearman-Brown from (x,1) CI
 #     ICC(x,k) CI: [k\u00b7L/(1+(k\u22121)\u00b7L), k\u00b7U/(1+(k\u22121)\u00b7U)]
 #
@@ -192,7 +191,7 @@
 #' Compute F-distribution CIs for all 6 ICC forms
 #'
 #' Uses exact Shrout & Fleiss (1979) bounds for ICC(1,1) and ICC(3,1),
-#' and the McGraw & Wong (1996) approximation for ICC(2,1).
+#' and their eq. (7), a Satterthwaite approximation, for ICC(2,1).
 #' Average-score CIs are derived by Spearman-Brown transformation.
 #'
 #' @param av     Output of .icc_anova()
@@ -227,15 +226,25 @@
         lo6["icc31"] <- (FL3 - 1) / (FL3 + n_r - 1)
         hi6["icc31"] <- (FU3 - 1) / (FU3 + n_r - 1)
 
-        # -- ICC(2,1): McGraw & Wong (1996) eq. 23-24 -------------------------
-        if (!is.na(MSC)) {
-            # McGraw & Wong (1996) eq. 23-24 — allow c_ratio to be negative
-            # (when MSC < MSE) so the CI brackets the estimate in all cases.
-            # Old code used max(0,...) which shifted lo above the estimate
-            # when MSC < MSE. Correct formula: lo=(FL3-1)/(FL3+k-1+k*c/n).
-            c_ratio <- n_r * (MSC / max(MSE, eps) - 1.0) / n_s
-            lo6["icc21"] <- (FL3 - 1) / (FL3 + (n_r - 1L) + c_ratio)
-            hi6["icc21"] <- (FU3 - 1) / (FU3 + (n_r - 1L) + c_ratio)
+        # -- ICC(2,1): Shrout & Fleiss (1979) eq. (7) -------------------------
+        # [0.32.4] B-115. Satterthwaite interval; the same interval is in
+        # McGraw & Wong (1996) Table 7. The interval used until 0.32.3 matched
+        # neither paper and treated the rater mean square as fixed.
+        r21 <- ests$icc21
+        if (!is.na(MSC) && !is.na(r21)) {
+            k <- n_r;  n <- n_s
+            FJ  <- MSC / MSE
+            a_j <- k * r21 * FJ
+            b_j <- n * (1 + (k - 1) * r21) - k * r21
+            nu  <- (k - 1) * (n - 1) * (a_j + b_j)^2 /
+                   ((n - 1) * a_j^2 + b_j^2)
+            if (is.finite(nu) && nu > 0) {
+                Fu <- qf(1 - za2, n - 1, nu)     # F^*
+                Fl <- qf(1 - za2, nu, n - 1)     # F_*
+                cc <- k * MSC + (k*n - k - n) * MSE
+                lo6["icc21"] <- n * (MSB - Fu * MSE) / (Fu * cc + n * MSB)
+                hi6["icc21"] <- n * (Fl * MSB - MSE) / (cc + n * Fl * MSB)
+            }
         }
     }
 
@@ -303,8 +312,8 @@
 #'                     (Spearman-Brown: ICC(x,k) = k\u00b7ICC(x,1)/(1+(k-1)\u00b7ICC(x,1)))
 #'
 #' # CI
-#' Exact F-distribution bounds for ICC(1,1) and ICC(3,1); McGraw & Wong
-#' (1996) approximation for ICC(2,1). Average-score CIs derived by
+#' Exact F-distribution bounds for ICC(1,1) and ICC(3,1); Shrout &
+#' Fleiss (1979) eq. (7), an approximation, for ICC(2,1). Average-score CIs derived by
 #' Spearman-Brown transformation of single-score CIs.
 #'
 #' # SE

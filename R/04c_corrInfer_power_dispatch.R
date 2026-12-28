@@ -50,7 +50,8 @@
 
         meas <- x$.measure %||% ""
 
-        if (identical(meas, "spearman") || identical(meas, "somers_d")) {
+        ## somers_d moved to 04d_corrInfer_tau_planning.R in 0.32.2.
+        if (identical(meas, "spearman")) {
 
             if (is.null(r1_use) || is.na(r1_use))
                 stop("power(): provide r1 or a fit with a valid estimate.", call. = FALSE)
@@ -59,28 +60,14 @@
 
             za <- qnorm(1 - alpha_use / if (ha == "two-sided") 2 else 1)
 
-            if (identical(meas, "spearman")) {
-                ## Bonett-Wright z_se AT THE ALTERNATIVE. This is the same helper
-                ## ci() and test() use for `.z_se`, so power() and test() now agree
-                ## about the variance of the same fit. They did not before.
-                z_se <- .bw_se(r1_use, n_use)
-                if (is.na(z_se) || z_se <= 0)
-                    z_se <- if (n_use > 3) 1 / sqrt(n_use - 3) else NA_real_
-                vsrc <- "BW_corrected"
-                est  <- "rho"
-            } else {
-                ## Somers' D: Noether SE scaled by the sqrt ratio of the two
-                ## denominator means, then propagated to the Fisher scale.
-                se_n  <- sqrt((2 * (2 * n_use + 5)) / (9 * n_use * (n_use - 1)))
-                ratio <- if (!is.null(x$.H) && !is.null(x$.G) &&
-                             !is.na(x$.G) && x$.G > .Machine$double.eps)
-                             sqrt(x$.H / x$.G) else 1
-                se_D  <- se_n * ratio
-                z_se  <- if (abs(r1_use) < 1) se_D / (1 - r1_use^2) else NA_real_
-                if (is.na(z_se) || z_se <= 0) z_se <- se_D
-                vsrc <- "Noether_propagation"
-                est  <- x$.estimand %||% NA_character_
-            }
+            ## Bonett-Wright z_se AT THE ALTERNATIVE. This is the same helper
+            ## ci() and test() use for `.z_se`, so power() and test() now agree
+            ## about the variance of the same fit. They did not before.
+            z_se <- .bw_se(r1_use, n_use)
+            if (is.na(z_se) || z_se <= 0)
+                z_se <- if (n_use > 3) 1 / sqrt(n_use - 3) else NA_real_
+            vsrc <- "BW_corrected"
+            est  <- "rho"
 
             if (is.na(z_se) || z_se <= 0)
                 return(structure(list(

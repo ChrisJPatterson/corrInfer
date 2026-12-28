@@ -98,8 +98,7 @@
 #' V = sqrt(phi\u00b2 / min_dim)
 #' phi\u00b2 = \u03a3_{ij} (\u03c0_{ij} - \u03c0_{i+}\u00b7\u03c0_{+j})\u00b2 / (\u03c0_{i+}\u00b7\u03c0_{+j})
 #'
-#' Gradient via Pearce's expansion of d(chi^2/n)/d(pi_kl);
-#' see source code for the full expression.
+#' Checked against numerical derivatives (Stage 0, IND-V-SE).
 #'
 #' @param prMat   r\u00d7c proportion matrix
 #' @param vres    Output of .cramers_v_from_tab()
@@ -114,31 +113,15 @@
     if (is.na(V) || V < .Machine$double.eps || min_dim == 0)
         return(rep(0, rc))
 
+    # [0.32.5] B-122. With t, p the margins, phi2 = sum pi_ij^2/(t_i p_j) - 1, so
+    #   dphi2/dpi_kl = 2 a_kl - sum_j p_j a_kj^2 - sum_i t_i a_il^2,
+    #   a_ij = pi_ij/(t_i p_j).
+    # Until 0.32.4 the two marginal sums used (a - 1) in place of a and carried an
+    # extra factor p_l or t_k.
     outer_tp <- outer(t_vec, p_vec)
-    resid    <- prMat - outer_tp      # r\u00d7c: \u03c0_{ij} - t_i\u00b7p_j
-    # Pearce's chi\u00b2 gradient: d(phi\u00b2)/d(\u03c0_{kl})
-    # = 2\u00b7resid_{kl}/outer_tp_{kl}
-    # - sum_j resid_{kj}\u00b2/outer_tp_{kj}\u00b2 \u00b7 p_l   (col-marginal correction)
-    # - sum_i resid_{il}\u00b2/outer_tp_{il}\u00b2 \u00b7 t_k   (row-marginal correction)
-    quotient  <- ifelse(outer_tp < .Machine$double.eps, 0,
-                        resid / outer_tp)           # r\u00d7c
-    quotient2 <- ifelse(outer_tp < .Machine$double.eps, 0,
-                        resid^2 / outer_tp^2)       # r\u00d7c
-
-    # row_correction[k]: sum_j quotient2[k,j] * p_j  for each k
-    row_corr <- quotient2 %*% p_vec      # r\u00d71
-
-    # col_correction[l]: sum_i quotient2[i,l] * t_i  for each l
-    col_corr <- t(quotient2) %*% t_vec   # C\u00d71
-
-    dphi2 <- matrix(0, r, C)
-    for (k in seq_len(r)) {
-        for (l in seq_len(C)) {
-            dphi2[k, l] <- 2 * quotient[k, l] -
-                           row_corr[k] * p_vec[l] -
-                           col_corr[l] * t_vec[k]
-        }
-    }
+    a_kl  <- ifelse(outer_tp < .Machine$double.eps, 0, prMat / outer_tp)
+    dphi2 <- 2 * a_kl - outer(as.numeric(a_kl^2 %*% p_vec),
+                              as.numeric(t(a_kl^2) %*% t_vec), "+")
 
     # Chain rule: dV/dpi = dphi2/dpi / (2\u00b7V\u00b7min_dim)
     dV <- dphi2 / (2 * V * min_dim)
@@ -524,6 +507,10 @@ corr_cramers_v <- function(data     = NULL,
         .ci_upper   = ci_upper,
         .pi_vec     = prVec,
         .sigma      = sigma,
+        .if_obs     = if (has_df)
+                          .if_table(dphi, match(as.character(rv), rownames(count_tab)),
+                                    match(as.character(cv), colnames(count_tab)), C, w_use)
+                      else NULL,
         .dphi       = dphi,             # \u2207V w.r.t. \u03c0 (same name, different measure)
         .data_hash  = data_hash,
         .conf_mat   = count_tab

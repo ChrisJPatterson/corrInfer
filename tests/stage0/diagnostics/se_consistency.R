@@ -35,7 +35,7 @@ cs <- list(
  mcc=quote(corr(conf_mat=tab3,measure="mcc")),
  kappa=quote(corr(tab=tab3,measure="kappa",method="delta")),
  yule_q=quote(corr(tab=tab2,measure="yule_q")), yule_y=quote(corr(tab=tab2,measure="yule_y")),
- auc_delong=quote(corr(list(tt,st,rk),measure="auc_delong")),
+ auc_delong=quote(corr(list(rk,st),measure="auc_delong")),
  harrell_c=quote(corr(list(tt,st,rk),measure="harrell_c")),
  uno_c=quote(corr(list(tt,st,rk),measure="uno_c")))
 

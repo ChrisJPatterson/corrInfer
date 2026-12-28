@@ -66,6 +66,45 @@
     )
 }
 
+#' Per-subject influence values of a table-based measure
+#'
+#' [0.32.5] B-121. Subject s sits in cell (i, j), so its influence on phi(pi) is
+#' the gradient at that cell, centred. Two fits on the same subjects can then be
+#' correlated subject by subject, whatever the two tables look like.
+#' @param dphi  gradient of the measure, row-major over the cells
+#' @param i,j   row and column index of each subject
+#' @param C     number of columns
+#' @param w     observation weights, or NULL
+#' @return n-vector, or NULL if there is no usable gradient
+#' @noRd
+.if_table <- function(dphi, i, j, C, w = NULL) {
+    if (is.null(dphi) || anyNA(dphi) || is.null(i) || is.null(j) ||
+        length(i) == 0L || length(i) != length(j)) return(NULL)
+    w <- if (is.null(w)) rep(1, length(i)) else as.numeric(w) / mean(w)
+    d <- dphi[(as.integer(i) - 1L) * C + as.integer(j)]
+    w[is.na(d)] <- 0;  d[is.na(d)] <- 0
+    unname(w * (d - sum(w * d) / sum(w)))
+}
+
+#' Correlation between two estimates made on the same subjects
+#'
+#' Uses the per-subject influence values in .if_obs. Returns 0, with a message,
+#' when either fit has none (a fit made from a table, for example): the subjects
+#' cannot then be matched, and 0 gives a wider interval whenever the two
+#' estimates are positively correlated.
+#' @noRd
+.paired_if_corr <- function(fit1, fit2) {
+    a <- fit1$.if_obs;  b <- fit2$.if_obs
+    if (is.null(a) || is.null(b) || length(a) != length(b)) {
+        message("compare(): these fits hold no subject-level values, so the two ",
+                "estimates are treated as uncorrelated.")
+        return(0)
+    }
+    d <- sqrt(sum(a^2) * sum(b^2))
+    if (!is.finite(d) || d <= 0) return(0)
+    max(-1, min(1, sum(a * b) / d))
+}
+
 #' Format p-value for printing
 #' @noRd
 .fmt_pval <- function(p, digits = 3) {
@@ -607,9 +646,10 @@ size <- function(x, power = 0.80, r0 = 0, r1 = NULL, alpha = NULL, ...)
 #' Central CI construction used by all measure fitting functions.
 #' Returns a list with \code{lower}, \code{upper}, \code{p_value}.
 #' @noRd
-.apply_transform_ci <- function(estimate, se, z_se, transform, alpha, ha) {
+.apply_transform_ci <- function(estimate, se, z_se, transform, alpha, ha,
+                                df = Inf) {
     eps  <- .Machine$double.eps^0.5
-    za2  <- qnorm(1 - alpha / if (ha == "two-sided") 2 else 1)
+    za2  <- qt(1 - alpha / if (ha == "two-sided") 2 else 1, df)   # Inf: normal
 
     # [0.31.11] FIX: all three branches below previously required se/z_se
     # STRICTLY > 0, discarding an exact-zero (genuinely zero sampling
@@ -626,9 +666,9 @@ size <- function(x, power = 0.80, r0 = 0, r1 = NULL, alpha = NULL, ...)
         !is.na(estimate) && abs(estimate) < 1 - eps) {
         z_est <- atanh(estimate)
         pv    <- if (z_se > 0) switch(ha,
-            "two-sided" = 2 * pnorm(abs(z_est) / z_se, lower.tail = FALSE),
-            "greater"   = pnorm(z_est / z_se, lower.tail = FALSE),
-            "less"      = pnorm(z_est / z_se)) else NA_real_
+            "two-sided" = 2 * pt(abs(z_est) / z_se, df, lower.tail = FALSE),
+            "greater"   = pt(z_est / z_se, df, lower.tail = FALSE),
+            "less"      = pt(z_est / z_se, df)) else NA_real_
         if (z_se == 0) return(list(lower = estimate, upper = estimate, p_value = pv))
         return(list(lower   = tanh(z_est - za2 * z_se),
                     upper   = tanh(z_est + za2 * z_se),
@@ -640,9 +680,9 @@ size <- function(x, power = 0.80, r0 = 0, r1 = NULL, alpha = NULL, ...)
         !is.na(estimate) && estimate > eps && estimate < 1 - eps) {
         lgt  <- log(estimate / (1 - estimate))
         pv   <- if (z_se > 0) switch(ha,
-            "two-sided" = 2 * pnorm(abs(lgt) / z_se, lower.tail = FALSE),
-            "greater"   = pnorm(lgt / z_se, lower.tail = FALSE),
-            "less"      = pnorm(lgt / z_se)) else NA_real_
+            "two-sided" = 2 * pt(abs(lgt) / z_se, df, lower.tail = FALSE),
+            "greater"   = pt(lgt / z_se, df, lower.tail = FALSE),
+            "less"      = pt(lgt / z_se, df)) else NA_real_
         if (z_se == 0) return(list(lower = estimate, upper = estimate, p_value = pv))
         expit <- function(x) 1 / (1 + exp(-x))
         return(list(lower   = expit(lgt - za2 * z_se),
@@ -653,9 +693,9 @@ size <- function(x, power = 0.80, r0 = 0, r1 = NULL, alpha = NULL, ...)
     # -- none / fallback: raw scale --------------------------------------------
     if (!is.na(se) && se >= 0 && !is.na(estimate)) {
         pv <- if (se > 0) switch(ha,
-            "two-sided" = 2 * pnorm(abs(estimate) / se, lower.tail = FALSE),
-            "greater"   = pnorm(estimate / se, lower.tail = FALSE),
-            "less"      = pnorm(estimate / se)) else NA_real_
+            "two-sided" = 2 * pt(abs(estimate) / se, df, lower.tail = FALSE),
+            "greater"   = pt(estimate / se, df, lower.tail = FALSE),
+            "less"      = pt(estimate / se, df)) else NA_real_
         if (se == 0) return(list(lower = estimate, upper = estimate, p_value = pv))
         return(list(lower   = estimate - za2 * se,
                     upper   = estimate + za2 * se,
@@ -759,6 +799,7 @@ new_corr_fit <- function(...) {
         .h1_A      = NULL,   # n-vector: numerator h\u2081
         .h1_B      = NULL,   # n-vector: denominator h\u2081
         .h1_C      = NULL,   # n-vector: truth-marginal h\u2081
+        .if_obs    = NULL,   # [0.32.5] n-vector: influence value per subject
         # Data provenance
         .conf_mat  = NULL,   # K \u00d7 K confusion matrix
         .data_hash = NA_character_,
@@ -1177,6 +1218,8 @@ print.corr_diff <- function(x, digits = 3, ...) {
     }
     if (!is.na(x$.se))
         cat(sprintf("  SE         : %.*f\n", digits, x$.se))
+    if (!is.na(x$.df %||% NA_real_))
+        cat(sprintf("  t cutoff   : df = %.1f\n", x$.df))
     if (!is.na(x$.corr12))
         cat(sprintf("  \u03c1\u0302(\u03c6\u2081,\u03c6\u2082)   : %.*f\n", digits, x$.corr12))
     if (!is.na(x$.p_value))
@@ -1265,7 +1308,9 @@ print.corr_test <- function(x, digits = 3, ...) {
     cat(sprintf("  H\u2080: \u03c6 = %g   H\u2081: \u03c6 %s %g\n",
                 x$null, ha_sym, x$null))
     cat(sprintf("  Estimate  : %.*f\n", digits, x$estimate))
-    cat(sprintf("  z (%s) : %.*f\n", x$scale, digits, x$statistic))
+    cat(sprintf("  %s (%s) : %.*f\n",
+                if (is.null(x$df)) "z" else sprintf("t, df = %.1f", x$df),
+                x$scale, digits, x$statistic))
     cat(sprintf("  p-value   : %s\n", .fmt_pval(x$p_value, digits)))
     invisible(x)
 }

@@ -58,7 +58,7 @@ recompute_ci <- function(fit, level = 0.95,
     .check_corr_fit(fit, "recompute_ci()")
     # scale: NULL/NA = use stored .z_transform; "Fisher"/"atanh"/"logit"/"simple"/"none" = override
     alpha <- 1 - level
-    za2   <- qnorm(1 - alpha / 2)
+    za2   <- qt(1 - alpha / 2, fit$.t_df %||% Inf)   # Inf is the normal
     est   <- fit$.estimate
 
     if (is.na(est)) {
@@ -116,7 +116,8 @@ recompute_ci <- function(fit, level = 0.95,
                 )
             }
             ci <- .apply_transform_ci(est, fit$.se, fit$.z_se, zt, alpha,
-                                       fit$.ha %||% "two-sided")
+                                       fit$.ha %||% "two-sided",
+                                       df = fit$.t_df %||% Inf)
             return(c(lower = ci$lower, upper = ci$upper))
         }
         # [0.31.11] FIX: previously this was `stop()` -- a hard, uncaught
@@ -347,7 +348,7 @@ ci.corr_fit <- function(x, level = 0.95,
 #       numerator over a LOGIT denominator. harrell_c at null=0.5 gives
 #       p = 7.06e-02 where the scale-consistent logit statistic gives
 #       5.83e-07. Five orders of magnitude, in the anti-conservative
-#       direction. 02 is correct here. See OPEN-22.
+#       direction. 02 is correct here. See OPEN-22, fixed in 0.32.7.
 #
 # THIS COMMIT IS A PURE REFACTOR. The 03 body is preserved verbatim so that
 # every p-value the package produced before it produces after -- the merge
@@ -362,8 +363,15 @@ ci.corr_fit <- function(x, level = 0.95,
 # ═══════════════════════════════════════════════════════════════════════════
 
 test.corr_fit <- function(x, null = 0,
-                           ha = c("two-sided","greater","less"), ...) {
+                           ha = c("two-sided","greater","less"),
+                           null_test = NULL, ...) {
     ha <- match.arg(ha)
+    # [0.32.7] OPEN-22. AUC, Harrell's C and Uno's C have no discrimination at
+    # 0.5, not 0, and carry a logit SE.
+    concordance <- isTRUE(x$.measure %in% c("auc_delong", "harrell_c", "uno_c"))
+    if (concordance && missing(null)) null <- 0.5
+    if (!is.null(null_test) && !identical(x$.measure, "tau_b"))
+        warning("null_test = applies to tau_b only; ignored.", call. = FALSE)
     if (is.na(x$.estimate %||% NA_real_))
         stop("test(): estimate is NA.", call. = FALSE)
 
@@ -421,13 +429,45 @@ test.corr_fit <- function(x, null = 0,
     if (abs(null) >= 1 && !is_bounded_01)
         stop("test(): null must be strictly inside (-1, 1).", call. = FALSE)
 
+    # -- tau_b, H0: tau_b = 0 -------------------------------------------------
+    # [0.32.6] B-112. Same rule as the p-value in the fit: see .taub_zero_test().
+    # null_test = NULL means the one the fit was made with.
+    if (identical(x$.measure, "tau_b") && isTRUE(all.equal(null, 0)) &&
+        !is.na(x$.se_null %||% NA_real_)) {      # weighted fits have no .se_null
+        nt <- if (is.null(null_test)) x$.null_test %||% "zero"
+              else match.arg(null_test, c("zero", "Hawkins", "independence"))
+        if (identical(x$.method, "delta") && nt != "independence")
+            stop("test(): this fit used method = 'delta', whose SE assumes ",
+                 "independence. Refit with method = 'Hawkins' to test tau_b = 0.",
+                 call. = FALSE)
+        zt <- .taub_zero_test(x$.estimate, x$.se, x$.se_null %||% NA_real_,
+                              x$.n, ha, nt)
+        if (!is.na(zt$p))
+            return(structure(list(
+                estimate  = x$.estimate, null = null, statistic = zt$statistic,
+                se        = zt$se, scale = zt$scale, p_value = zt$p, ha = ha,
+                measure   = x$.measure, estimand = x$.estimand,
+                method    = x$.method, n = x$.n, n_eff = x$.n_eff,
+                null_test = nt
+            ), class = "corr_test"))
+    }
+
     has_z  <- !is.na(x$.z_se) && x$.z_se > 0
     has_se <- !is.na(x$.se)   && x$.se   > 0
     is_boot <- isTRUE(x$.method == "bootstrap")
 
     # For [0,1]-bounded measures, .z_se is logit SE \u2014 do NOT use atanh.
     # Use original-scale Wald statistic instead.
-    if (has_z && abs(x$.estimate) < 1 - .Machine$double.eps^0.5
+    if (concordance) {
+        if (!(null > 0 && null < 1))
+            stop("test(): null must lie between 0 and 1 for ", x$.measure,
+                 "; 0.5 means no discrimination.", call. = FALSE)
+        if (!has_z)
+            stop("test(): this fit has no SE.", call. = FALSE)
+        z_stat  <- (stats::qlogis(x$.estimate) - stats::qlogis(null)) / x$.z_se
+        se_used <- x$.z_se
+        scale   <- "logit"
+    } else if (has_z && abs(x$.estimate) < 1 - .Machine$double.eps^0.5
         && !is_bounded_01) {
         z_stat  <- (atanh(x$.estimate) - atanh(null)) / x$.z_se
         se_used <- x$.z_se
@@ -441,16 +481,18 @@ test.corr_fit <- function(x, null = 0,
              call. = FALSE)
     }
 
+    df <- x$.t_df %||% Inf          # Hand-Till M has one; Inf is the normal
     p <- switch(ha,
-        "two-sided" = 2 * pnorm(-abs(z_stat)),
-        "greater"   = pnorm(z_stat, lower.tail = FALSE),
-        "less"      = pnorm(z_stat, lower.tail = TRUE))
+        "two-sided" = 2 * pt(-abs(z_stat), df),
+        "greater"   = pt(z_stat, df, lower.tail = FALSE),
+        "less"      = pt(z_stat, df, lower.tail = TRUE))
 
     structure(list(
         estimate  = x$.estimate, null = null, statistic = z_stat,
         se        = se_used, scale = scale, p_value = p, ha = ha,
         measure   = x$.measure, estimand = x$.estimand,
-        method    = x$.method, n = x$.n, n_eff = x$.n_eff
+        method    = x$.method, n = x$.n, n_eff = x$.n_eff,
+        df        = if (is.finite(df)) df else NULL
     ), class = "corr_test")
 }
 

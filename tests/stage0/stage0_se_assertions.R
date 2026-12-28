@@ -433,8 +433,8 @@ local({
 })
 
 .se_identity("SE-ID-AUC-DELONG", "auc_delong", "surv_se_cens",
-  quote(s0_se_ratio(corr(list(fxs("surv_se_cens")$time, fxs("surv_se_cens")$status,
-                             fxs("surv_se_cens")$risk), measure = "auc_delong"))))
+  quote(s0_se_ratio(corr(list(fxs("surv_se_cens")$risk, fxs("surv_se_cens")$status),
+                         measure = "auc_delong"))))
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -467,8 +467,7 @@ local({
                          measure = "uno_c", method = "bootstrap", n_boot = 150L))))
 
 .se_identity("SE-ID-AUC-BOOT", "auc_delong", "surv_se_cens",
-  quote(s0_se_ratio(corr(list(fxs("surv_se_cens")$time, fxs("surv_se_cens")$status,
-                              fxs("surv_se_cens")$risk),
+  quote(s0_se_ratio(corr(list(fxs("surv_se_cens")$risk, fxs("surv_se_cens")$status),
                          measure = "auc_delong", method = "bootstrap", n_boot = 150L))))
 
 
@@ -630,10 +629,8 @@ s0_assert("XM-YULEQ-EQ-GKGAMMA", "yule_q", "estimate", "tab_2x2_yule",
 # would first be tested at P.1.D -- where a failure would be attributed to the
 # covariance estimator rather than to the scores feeding it.
 #
-# That matters because the field is already under suspicion:
-# .paired_harrell() and .paired_uno() still consume the ONE-SIDED h1_A/h1_B
-# projections that the 0.31.22 variance fix replaced for the single-measure
-# path. Same defect shape, unfixed, in exactly this field.
+# [0.32.8] harrell_c's one-sided projections, once suspected here, are gone:
+# .h1_A is now the full per-subject influence (B-129).
 #
 # TWO identities, both verified before being asserted:
 #
@@ -759,7 +756,7 @@ s0_default_path_defects <- function() {
     point_biserial=list(list(xb,yb)), biserial=list(list(xb,yb)),
     rank_biserial=list(list(xb,yb)),  eta_sq=list(list(y, as.integer(cut(x,3)))),
     mcc=list(conf_mat=t3),
-    harrell_c=list(sv), uno_c=list(sv), auc_delong=list(sv))
+    harrell_c=list(sv), uno_c=list(sv), auc_delong=list(sv[c(3, 2)]))
 
   bad <- 0L
   for (m in names(cases)) {

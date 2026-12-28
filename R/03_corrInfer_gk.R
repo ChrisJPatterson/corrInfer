@@ -108,6 +108,7 @@
     list(prMat = prMat, countMat = countMat, N = N, N_eff = N_eff,
          weighted = weighted, data_hash = data_hash,
          has_df = has_df, r = r, C = C,
+         ri = if (has_df) ri, ci = if (has_df) ci, w = w_use,
          row_levels = row_lev, col_levels = col_lev)
 }
 
@@ -228,13 +229,11 @@
                 m <- row_modes[i]
                 # d(row_max[i])/d(\u03c0_{im}) = 1; d(row_max[i])/d(\u03c0_{ij\u2260m}) = 0
                 idx_m  <- (i - 1L) * C + m
-                idx_mc <- (i - 1L) * C + mc
                 # d(lambda)/d(pi_{im}) = 1/denom_row
                 dphi[idx_m]  <- dphi[idx_m]  + 1 / denom_row
-                # d(lambda)/d(pi_{i,mc}) -= lambda/denom_row (via max(p_vec))
-                dphi[idx_mc] <- dphi[idx_mc] - lambda_row / denom_row
             }
-            # d(max(p_vec))/d(pi_{.,mc}) = 1 for each row i
+            # Modal column: d(lambda)/d(max(p_vec)) = -(1 - lambda)/denom_row.
+            # [0.32.4] B-119. lambda/denom was subtracted twice until 0.32.3.
             for (i in seq_len(r)) {
                 idx_mc <- (i - 1L) * C + mc
                 dphi[idx_mc] <- dphi[idx_mc] -
@@ -245,18 +244,24 @@
             for (j in seq_len(C)) {
                 m <- col_modes[j]
                 idx_m  <- (m - 1L) * C + j
-                idx_mr <- (mr - 1L) * C + j
                 dphi[idx_m]  <- dphi[idx_m]  + 1 / denom_col
-                dphi[idx_mr] <- dphi[idx_mr] - lambda_col / denom_col
             }
             for (j in seq_len(C)) {
                 idx_mr <- (mr - 1L) * C + j
                 dphi[idx_mr] <- dphi[idx_mr] -
                     1 / denom_col + lambda_col / denom_col
             }
+        } else {
+            # [0.32.5] B-123. Symmetric lambda had no gradient, so its SE came out
+            # as exactly 0 and its interval had zero width whenever the modes
+            # were unique.
+            G <- matrix(0, r, C)
+            G[cbind(seq_len(r), row_modes)] <- 1
+            G[cbind(col_modes, seq_len(C))] <- G[cbind(col_modes, seq_len(C))] + 1
+            G[, modal_col] <- G[, modal_col] - (1 - lambda_sym)
+            G[modal_row, ] <- G[modal_row, ] - (1 - lambda_sym)
+            dphi <- c(t(G)) / denom_sym
         }
-        # sym: gradient is average of row and col gradients
-        # (not computed here; bootstrap used for sym when ties detected)
     }
 
     list(lambda = lambda, dphi = dphi, mode_ties = mode_ties,
@@ -447,6 +452,7 @@ corr_gk_lambda <- function(data      = NULL,
         .ci_upper  = ci_bounds['upper'],
         .pi_vec    = prVec,
         .sigma     = sigma,
+        .if_obs    = .if_table(lres$dphi, inp$ri, inp$ci, inp$C, inp$w),
         .dphi      = if (!is.null(lres$dphi) && !any(is.na(lres$dphi)))
                          lres$dphi else NULL,
         .data_hash = inp$data_hash,
@@ -492,11 +498,10 @@ corr_gk_lambda <- function(data      = NULL,
     if (direction == "col") {
         # \u03c4(X|Y): transpose roles
         res <- .gk_tau_nominal(t(prMat), "row")
-        # Gradient needs to be transposed back (cols\u2194rows)
-        if (!is.null(res$dphi)) {
-            grad_mat <- matrix(res$dphi, C, r)   # was C\u00d7r after transpose
-            res$dphi <- c(t(grad_mat))            # back to r\u00d7C row-major
-        }
+        # [0.32.5] B-124. res$dphi is row-major over the C x r transpose, so it is
+        # column-major over the r x C table. Until 0.32.4 it was reshaped as C x r,
+        # which put the values in the wrong cells.
+        if (!is.null(res$dphi)) res$dphi <- c(t(matrix(res$dphi, r, C)))
         return(res)
     }
 
@@ -696,6 +701,7 @@ corr_gk_tau <- function(data      = NULL,
         .ci_upper  = ci_bounds['upper'],
         .pi_vec    = prVec,
         .sigma     = sigma,
+        .if_obs    = .if_table(tres$dphi, inp$ri, inp$ci, inp$C, inp$w),
         .dphi      = tres$dphi,
         .data_hash = inp$data_hash,
         .conf_mat  = inp$countMat
@@ -925,6 +931,8 @@ corr_theil_u <- function(data      = NULL,
         .ci_upper  = ci_bounds['upper'],
         .pi_vec    = prVec,
         .sigma     = sigma,
+        .if_obs    = if (exists("dphi"))
+                         .if_table(dphi, inp$ri, inp$ci, inp$C, inp$w) else NULL,
         .dphi      = if (exists("dphi") && !is.null(dphi)) dphi else NULL,
         .data_hash = inp$data_hash,
         .conf_mat  = inp$countMat

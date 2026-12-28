@@ -113,7 +113,8 @@
     list(a=a, b=b, c=c, d=d, n=tot,
          prMat=prMat, prVec=c(t(prMat)),
          N_eff=N_eff, weighted=weighted,
-         data_hash=data_hash, has_df=has_df)
+         data_hash=data_hash, has_df=has_df,
+         i1 = if (has_df) i1, i2 = if (has_df) i2, w = w_use)
 }
 
 
@@ -122,8 +123,7 @@
 #' Bivariate normal CDF \u03a6\u2082(h, k; \u03c1)
 #'
 #' P(X\u2081 \u2264 h, X\u2082 \u2264 k) for (X\u2081, X\u2082) ~ BVN(0, \u03a3(\u03c1)).
-#' Uses the Drezner-Wesolowsky (1990) approximation accurate to ~8 digits.
-#' Falls back to base R's numerical integration when |\u03c1| \u2265 0.999.
+#' Uses mvtnorm when installed; otherwise a base-R conditioning integral.
 #'
 #' @param h  Upper limit for X\u2081 (quantile)
 #' @param k  Upper limit for X\u2082 (quantile)
@@ -147,34 +147,14 @@
         if (!is.na(r) && r >= 0) return(r)
     }
 
-    # Fallback: Owen's T-function method (Sheppard 1900)
-    # \u03a6\u2082(h,k;\u03c1) = \u03a6(h)\u03a6(k) + \u222b\u2080^\u03c1 \u03c6\u2082(h,k;r) dr
-    # Approximated via Gauss-Legendre quadrature (5-point)
-    w5 <- c(0.2955242247, 0.2692667193, 0.2190863625, 0.1494513492, 0.0666713443)
-    x5 <- c(0.1488743390, 0.4333953941, 0.6794095683, 0.8650633667, 0.9739065285)
-
-    # Transform: \u03c1 \u2208 (0,1) case; handle negative via symmetry
-    neg_rho <- rho < 0
-    rho_abs <- abs(rho)
-
-    integrand <- function(r) {
-        tp <- sqrt(1 - r^2)
-        (1 / (2 * pi * tp)) *
-            exp(-(h^2 - 2*r*h*k + k^2) / (2 * (1 - r^2)))
-    }
-
-    integral <- (rho_abs / 2) * sum(
-        c(w5, rev(w5)) *
-        vapply(rho_abs * c((1 + x5)/2, (1 - x5)/2),
-               integrand, numeric(1)))
-
-    base_prob <- pnorm(h) * pnorm(k)
-    if (neg_rho) {
-        # \u03a6\u2082(h,k;\u2212\u03c1) = \u03a6(h)\u03a6(k) \u2212 \u222b\u2080^\u03c1 ... via reflection
-        base_prob - integral
-    } else {
-        base_prob + integral
-    }
+    # Fallback without mvtnorm: conditioning integral, as in .pbvnorm_poly().
+    # [0.32.4] B-120. This was a 10-point Gauss-Legendre rule whose weights were
+    # paired with the wrong nodes, and whose reflection for rho < 0 was wrong.
+    if (is.infinite(h)) return(if (h < 0) 0 else pnorm(k))
+    if (is.infinite(k)) return(if (k < 0) 0 else pnorm(h))
+    sr <- sqrt(1 - rho^2)
+    integrate(function(x) pnorm((k - rho*x) / sr) * dnorm(x),
+              lower = -Inf, upper = h, rel.tol = 1e-10, abs.tol = 1e-12)$value
 }
 
 
@@ -190,7 +170,8 @@
 #' @param cells2x2 Named list with a,b,c,d,n from .parse_2x2()
 #' @param tol      Convergence tolerance for uniroot
 #' @return List: rho (ML estimate), h (row threshold), k (col threshold),
-#'         loglik (log-likelihood at rho), se_hessian (SE from numeric Hessian)
+#'         loglik (log-likelihood at rho), se_hessian (delta-method SE; the
+#'         name is kept from the numeric-Hessian version it replaced in 0.32.4)
 #' @noRd
 .tetrachoric_ml <- function(cells2x2, tol = 1e-8) {
     a <- cells2x2$a;  b <- cells2x2$b
@@ -223,62 +204,48 @@
         c*log(probs[3]) + d*log(probs[4])
     }
 
-    # Score function d(loglik)/d(rho): use derivative of \u03a6\u2082 = \u03c6\u2082(h,k;\u03c1)
-    # d\u03a6\u2082/d\u03c1 = \u03c6\u2082(h,k;\u03c1) = bivariate normal density at (h,k) with corr \u03c1
-    bvn_density <- function(h, k, rho) {
-        tp <- sqrt(1 - rho^2)
-        if (tp < .Machine$double.eps) return(0)
-        (1/(2*pi*tp)) * exp(-(h^2 - 2*rho*h*k + k^2) / (2*(1-rho^2)))
-    }
-
-    score_rho <- function(rho) {
-        dp11 <- bvn_density(h, k, rho)
-        p11  <- .pbvnorm(h, k, rho)
-        p10  <- pnorm(h) - p11
-        p01  <- pnorm(k) - p11
-        p00  <- 1 - p11 - p10 - p01
-        probs <- pmax(c(p11,p10,p01,p00), .Machine$double.eps)
-        dp11 * (a/probs[1] - b/probs[2] - c/probs[3] + d/probs[4])
-    }
-
-    # Find ML estimate via root-finding on score
-    eps_rho <- 1e-6
-    rho_hat <- tryCatch({
-        # Check if score changes sign in (-1+eps, 1-eps)
-        s_lo <- score_rho(-1 + eps_rho)
-        s_hi <- score_rho( 1 - eps_rho)
-        if (sign(s_lo) == sign(s_hi)) {
-            # No interior root: MLE is at boundary or at max of evaluated points
-            # Evaluate on grid and find maximum likelihood
-            rho_grid <- seq(-0.99, 0.99, by = 0.01)
-            ll_grid  <- vapply(rho_grid, loglik_rho, numeric(1))
-            rho_grid[which.max(ll_grid)]
-        } else {
-            uniroot(score_rho,
-                    interval = c(-1 + eps_rho, 1 - eps_rho),
-                    tol = tol)$root
-        }
-    }, error = function(e) NA_real_)
+    # [0.32.4] B-120. With both thresholds fixed at their margins, one free
+    # parameter remains and the 2x2 table is saturated, so the ML estimate is
+    # the rho at which Phi2(h, k; rho) equals the observed cell a/n. Phi2 rises
+    # monotonically in rho, so that root is unique. The score was solved here
+    # until 0.32.3; it underflows to exactly 0 near rho = -1 when the two margins
+    # are similar, and uniroot() then returned -1 for ordinary tables.
+    p11_obs <- a / n
+    p11_lo  <- max(0, p1_pos + p2_pos - 1)
+    p11_hi  <- min(p1_pos, p2_pos)
+    rho_hat <- if (p11_obs <= p11_lo + 1e-12) -1
+        else if (p11_obs >= p11_hi - 1e-12) 1
+        else tryCatch(
+            uniroot(function(r) .pbvnorm(h, k, r) - p11_obs,
+                    interval = c(-1, 1), tol = tol)$root,
+            error = function(e) NA_real_)
 
     if (is.na(rho_hat))
         return(list(rho=NA_real_, h=h, k=k,
                     loglik=NA_real_, se_hessian=NA_real_))
 
-    # Numeric Hessian for SE
-    delta <- 1e-5
-    se_hess <- tryCatch({
-        ll_c  <- loglik_rho(rho_hat)
-        ll_p  <- loglik_rho(pmin(rho_hat + delta,  0.999))
-        ll_m  <- loglik_rho(pmax(rho_hat - delta, -0.999))
-        d2ll  <- (ll_p - 2*ll_c + ll_m) / delta^2
-        if (d2ll < 0) sqrt(-1/d2ll) else NA_real_
-    }, error = function(e) NA_real_)
+    # Delta-method SE of the saturated 2x2 solution. The thresholds are
+    # estimated, so their sampling error enters through the margins:
+    #   IF = (1{cell a} - P2 1{row 1} - P1 1{col 1}) / phi2(h, k; rho), centred
+    #   P2 = Phi((k - rho h)/s), P1 = Phi((h - rho k)/s), s = sqrt(1 - rho^2)
+    # At rho = +/-1 (an empty cell) there is no finite SE.
+    se_hess <- NA_real_;  grad <- NULL
+    if (abs(rho_hat) < 1 - 1e-8) {
+        s    <- sqrt(1 - rho_hat^2)
+        phi2 <- exp(-(h^2 - 2*rho_hat*h*k + k^2) / (2*s^2)) / (2*pi*s)
+        P2   <- pnorm((k - rho_hat*h) / s)
+        P1   <- pnorm((h - rho_hat*k) / s)
+        g    <- c(1 - P2 - P1, -P2, -P1, 0) / phi2
+        pr   <- c(a, b, c, d) / n
+        v    <- sum(pr * g^2) - sum(pr * g)^2
+        if (is.finite(v) && v > 0) { se_hess <- sqrt(v / n);  grad <- g }
+    }
 
     list(rho      = rho_hat,
          h        = h,
          k        = k,
          loglik   = loglik_rho(rho_hat),
-         se_hessian = se_hess)
+         se_hessian = se_hess, grad = grad)
 }
 
 #' Fit a tetrachoric r inference object
@@ -293,7 +260,7 @@
 #' @param tab     2\u00d72 matrix or table (Format B) or NULL
 #' @param n       Sample size (for proportion tab input)
 #' @param alpha   Significance level (default 0.05)
-#' @param method  "ML" (Hessian SE + Fisher z CI) | "bootstrap"
+#' @param method  "ML" (delta-method SE + Fisher z CI) | "bootstrap"
 #' @param transform Variance-stabilising transform for CI construction.
 #'   \code{"auto"} (default) selects \code{"atanh"} for measures bounded on
 #'   minus-1 to 1 and \code{"logit"} for measures bounded on 0 to 1.
@@ -391,6 +358,7 @@ corr_tetrachoric <- function(data   = NULL,
         .ci_upper  = ci_upper,
         .pi_vec    = inp$prVec,
         .sigma     = varMat(inp$prVec),
+        .if_obs    = .if_table(mres$grad, inp$i1, inp$i2, 2L, inp$w),
         .data_hash = inp$data_hash,
         .conf_mat  = matrix(c(inp$a,inp$b,inp$c,inp$d), 2, 2, byrow=TRUE)
     )
@@ -612,6 +580,7 @@ corr_yule_q <- function(data   = NULL,
         .ci_upper  = ci_upper,
         .pi_vec    = inp$prVec,
         .sigma     = sigma,
+        .if_obs    = .if_table(dphi, inp$i1, inp$i2, 2L, inp$w),
         .dphi      = dphi,
         .data_hash = inp$data_hash,
         .conf_mat  = matrix(c(inp$a,inp$b,inp$c,inp$d), 2, 2, byrow=TRUE)
@@ -768,6 +737,7 @@ corr_yule_y <- function(data   = NULL,
         .ci_upper  = ci_upper,
         .pi_vec    = inp$prVec,
         .sigma     = sigma,
+        .if_obs    = .if_table(dphi, inp$i1, inp$i2, 2L, inp$w),
         .dphi      = dphi,
         .data_hash = inp$data_hash,
         .conf_mat  = matrix(c(inp$a,inp$b,inp$c,inp$d), 2, 2, byrow=TRUE)

@@ -95,17 +95,18 @@
 #' @param transform  "atanh", "MT", "logit", or "none"
 #' @param alpha      Significance level
 #' @param ha         Alternative: "two-sided", "greater", "less"
+#' @param df         Degrees of freedom of the t cutoff; Inf is the normal
 #' @return Named list: ci_lower, ci_upper, z_se, p_value
 #' @noRd
 .apply_diff_transform <- function(estimate, se, ci_from_method,
-                                   transform, alpha, ha) {
-    za2 <- qnorm(1 - alpha / 2)
+                                   transform, alpha, ha, df = Inf) {
+    za2 <- qt(1 - alpha / 2, df)            # df = Inf is the normal
 
     p_fn <- function(z_stat, se_z) {
         switch(ha,
-            "two-sided" = 2 * pnorm(-abs(z_stat) / se_z),
-            "greater"   = pnorm( z_stat / se_z, lower.tail = FALSE),
-            "less"      = pnorm( z_stat / se_z, lower.tail = TRUE))
+            "two-sided" = 2 * pt(-abs(z_stat) / se_z, df),
+            "greater"   = pt( z_stat / se_z, df, lower.tail = FALSE),
+            "less"      = pt( z_stat / se_z, df, lower.tail = TRUE))
     }
 
     # -- Transform dispatch: resolve logit\u2192atanh promotion FIRST -------------
@@ -439,31 +440,27 @@
 
 ## == #4  Paired delta path ======================================================
 
-#' Paired delta method: shared-sigma gradient approach
+#' Paired delta method
 #'
-#' dpsi = dphi1 - dphi2 (K\u00b2-vector)
-#' SE   = sqrt(dpsi' \u03a3 dpsi / n)
+#' SE\u00b2 = V1 + V2 - 2 rho sqrt(V1 V2), with rho from .paired_if_corr()
 #' CI   applied by dispatcher via .apply_diff_transform()
 #' @noRd
 .paired_delta <- function(fit1, fit2, alpha, ha) {
     phi1  <- fit1$.estimate;  phi2 <- fit2$.estimate
     deMCC <- phi1 - phi2
 
-    # SE for the DIFFERENCE under paired design.
-    # The naive dpsi = dphi1 - dphi2 with shared sigma1 gives near-zero SE when
-    # the two classifiers have similar gradients -- structurally incorrect.
-    # Correct: SE_diff = sqrt(Var(phi1) + Var(phi2) - 2*Cov(phi1,phi2)).
-    # Without the joint K^K covariance matrix, we use the conservative independent
-    # lower bound: SE_diff = sqrt(SE1^2 + SE2^2).
-    # This is identical to what compare() uses for independent designs and is
-    # conservative (upper-bounds the true paired SE, giving wider CIs).
-    sigma1 <- fit1$.sigma %||% varMat(fit1$.pi_vec)
-    sigma2 <- fit2$.sigma %||% varMat(fit2$.pi_vec)
-    dphi1  <- fit1$.dphi;  dphi2 <- fit2$.dphi
-    N      <- fit1$.n
-    SE1_sq <- as.vector(t(dphi1) %*% sigma1 %*% dphi1) / N
-    SE2_sq <- as.vector(t(dphi2) %*% sigma2 %*% dphi2) / N
-    SE     <- sqrt(SE1_sq + SE2_sq)
+    # [0.32.5] B-121. SE_diff^2 = V1 + V2 - 2 rho sqrt(V1 V2), rho from the
+    # per-subject influence values. Until 0.32.4 rho was taken as 0 here.
+    # A fit without a gradient (lambda with tied modes) keeps its own SE.
+    N  <- fit1$.n
+    V1 <- function(f) {
+        if (is.null(f$.dphi)) return(f$.se^2)
+        S <- f$.sigma %||% varMat(f$.pi_vec)
+        as.vector(t(f$.dphi) %*% S %*% f$.dphi) / N
+    }
+    SE1_sq <- V1(fit1);  SE2_sq <- V1(fit2)
+    rho12  <- .paired_if_corr(fit1, fit2)
+    SE     <- sqrt(max(0, SE1_sq + SE2_sq - 2 * rho12 * sqrt(SE1_sq * SE2_sq)))
 
     za2 <- qnorm(1 - alpha / 2)
     p   <- switch(ha,
@@ -478,7 +475,7 @@
          p_value  = p,
          ci_lower = deMCC - za2 * SE,
          ci_upper = deMCC + za2 * SE,
-         corr12   = NA_real_,
+         corr12   = rho12,
          method   = "delta")
 }
 
@@ -507,17 +504,12 @@
     SE1 <- .z_se_to_raw(fit1);  if (is.na(SE1)) SE1 <- fit1$.se
     SE2 <- .z_se_to_raw(fit2);  if (is.na(SE2)) SE2 <- fit2$.se
 
-    dpsi  <- (fit1$.dphi %||% numeric(0)) - (fit2$.dphi %||% numeric(0))
-    sigma <- fit1$.sigma %||% varMat(fit1$.pi_vec %||% numeric(0))
-    N     <- fit1$.n
-    SE_diff <- if (length(dpsi) > 0 && nrow(sigma) == length(dpsi))
-        sqrt(as.vector(t(dpsi) %*% sigma %*% dpsi) / N)
-    else
-        sqrt(SE1^2 + SE2^2)
-
-    cov_12  <- (SE1^2 + SE2^2 - SE_diff^2) / 2
+    # [0.32.5] B-121. Until 0.32.4 the correlation came from subtracting the two
+    # gradients cell by cell. That treats both tables as holding the same people
+    # in the same cells, and gave SEs of 4-26% of the right size.
     corr_12 <- if (!is.na(SE1) && !is.na(SE2) && SE1 > 0 && SE2 > 0)
-        max(-1, min(1, cov_12 / (SE1 * SE2))) else 0
+        .paired_if_corr(fit1, fit2) else 0
+    SE_diff <- sqrt(max(0, SE1^2 + SE2^2 - 2 * corr_12 * SE1 * SE2))
 
     rL <- (r1-l1)^2 + (u2-r2)^2 - 2*corr_12*(r1-l1)*(u2-r2)
     rU <- (u1-r1)^2 + (r2-l2)^2 - 2*corr_12*(u1-r1)*(r2-l2)
@@ -537,6 +529,7 @@
         "two-sided" = 2 * pnorm(-abs(deMCC) / SE_diff),
         "greater"   = pnorm(deMCC / SE_diff, lower.tail = FALSE),
         "less"      = pnorm(deMCC / SE_diff, lower.tail = TRUE))
+    if (is.nan(p)) p <- 1     # identical fits: no difference and no spread
 
     list(estimate = deMCC,
          se       = SE_diff,        # used for p-value; CI is non-symmetric
@@ -656,6 +649,19 @@
          method   = "delta")
 }
 
+#' Degrees of freedom for the difference of two independent fits
+#'
+#' [0.32.11] Welch's formula. A fit without .t_df counts as Inf, so the result
+#' is Inf, the normal, unless a fit uses a t cutoff (Hand-Till M).
+#' @noRd
+.welch_df <- function(fit1, fit2) {
+    d <- c(fit1$.t_df %||% Inf, fit2$.t_df %||% Inf)
+    if (all(is.infinite(d))) return(Inf)
+    v <- c(fit1$.se, fit2$.se)^2
+    sum(v)^2 / sum(v^2 / d)
+}
+
+
 #' Independent Zou: asymmetric CI with rho=0 (exact for independent)
 #' @noRd
 .indep_Zou <- function(fit1, fit2, alpha, ha) {
@@ -677,10 +683,11 @@
     rL <- (r1-l1)^2 + (u2-r2)^2   # rho = 0 for independent
     rU <- (u1-r1)^2 + (r2-l2)^2
 
+    df <- .welch_df(fit1, fit2)
     p  <- switch(ha,
-        "two-sided" = 2 * pnorm(-abs(deMCC) / SE_diff),
-        "greater"   = pnorm(deMCC / SE_diff, lower.tail = FALSE),
-        "less"      = pnorm(deMCC / SE_diff, lower.tail = TRUE))
+        "two-sided" = 2 * pt(-abs(deMCC) / SE_diff, df),
+        "greater"   = pt(deMCC / SE_diff, df, lower.tail = FALSE),
+        "less"      = pt(deMCC / SE_diff, df, lower.tail = TRUE))
 
     list(estimate = deMCC,
          se       = SE_diff,
@@ -763,6 +770,12 @@
                           ha        = c("two-sided","greater","less")) {
     ha <- match.arg(ha)
     .validate_two_fits(fit1, fit2, ".compare_two()")
+    # [0.32.10] Hand-Till M from a shared score and from class scores are
+    # different quantities, so no design makes their difference meaningful.
+    if (!identical(fit1$.score_type, fit2$.score_type) &&
+        !is.null(fit1$.score_type) && !is.null(fit2$.score_type))
+        stop("compare(): one Hand-Till fit uses a shared score and the other class ",
+             "scores, so they estimate different quantities.", call. = FALSE)
 
     design_eff    <- .resolve_design(fit1, fit2, design)
     method_eff    <- .resolve_method(fit1, fit2, method, design_eff)
@@ -834,6 +847,7 @@
     # Logit: CI already built in .indep_delta_logit(); .apply_diff_transform()
     #   will find .z_logit_diff and construct the expit CI.
     # All other methods: apply .apply_diff_transform() to override raw-scale CI.
+    df_eff <- res$df %||% if (design_eff == "independent") .welch_df(fit1, fit2) else Inf
     tr <- NULL  # populated below unless Zou (which has its own CI)
     if (!isTRUE(res$.zou_ci)) {
         tr <- .apply_diff_transform(
@@ -842,7 +856,8 @@
             ci_from_method = res,
             transform      = transform_eff,
             alpha          = alpha,
-            ha             = ha
+            ha             = ha,
+            df             = df_eff
         )
         res$ci_lower <- tr$ci_lower
         res$ci_upper <- tr$ci_upper
@@ -875,6 +890,7 @@
         .z_se       = res$z_se,
         .corr12     = res$corr12 %||% NA_real_,
         .p_value    = res$p_value,
+        .df         = if (is.finite(df_eff)) df_eff else NA_real_,
         .ci_lower   = res$ci_lower,
         .ci_upper   = res$ci_upper,
         .estimate1  = fit1$.estimate,

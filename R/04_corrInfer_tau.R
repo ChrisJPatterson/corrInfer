@@ -98,6 +98,99 @@
 }
 
 
+## == #1b  Null variance of \u03c4_b under independence, ties included =============
+
+#' Null variance of Kendall's tau_b under independence, ties included
+#'
+#' [0.32.4] B-113. The exact permutation variance of S = C - D for given margins,
+#' divided by tau_b's own (fixed) denominator. With t, u the tie-group sizes of
+#' x and y:
+#'
+#'   Var(S) = [n(n-1)(2n+5) - sum t(t-1)(2t+5) - sum u(u-1)(2u+5)] / 18
+#'          + sum t(t-1)(t-2) * sum u(u-1)(u-2) / (9 n(n-1)(n-2))
+#'          + sum t(t-1) * sum u(u-1) / (2 n(n-1))
+#'
+#' Source: Valz, P. D., McLeod, A. I., & Thompson, M. E. (1995). Cumulant
+#' generating function and tail probability approximations for Kendall's score
+#' with tied rankings. Annals of Statistics, 23(1), 144-160, eq. (29). Checked
+#' against full enumeration of the permutations at n = 7.
+#'
+#' 0.32.1 to 0.32.3 used the large-n limit of this,
+#' (4/(9n)) (1-p3x)(1-p3y) / ((1-zx)(1-zy)), which is too small at small n.
+#'
+#' DO NOT substitute 2(2n+5)/(9n(n-1)): that is the no-ties form, and it is too
+#' small on tied data.
+#'
+#' Ties are taken from the SAME equality convention as .tau_b_stats(), which
+#' compares the numeric values directly; table() would use character
+#' coercion and could split values differing below print precision, making
+#' the variance and the statistic disagree about what a tie is.
+#'
+#' @param x,y numeric vectors of equal length, NAs already removed
+#' @return null variance of tau_b, or NA_real_ if n < 2 or either margin is
+#'   degenerate (a single distinct value, where tau_b is undefined)
+#' @noRd
+.var_taub_null <- function(x, y) {
+    n <- length(x)
+    if (n < 2L) return(NA_real_)
+
+    # Margins by the same equality test .tau_b_stats() uses (numeric ==),
+    # not table()'s character coercion.
+    t <- tabulate(match(x, sort(unique(x))))
+    u <- tabulate(match(y, sort(unique(y))))
+    if (length(t) < 2L || length(u) < 2L) return(NA_real_)
+
+    n0 <- n * (n - 1)
+    t2 <- sum(t*(t-1));  u2 <- sum(u*(u-1))
+    v  <- (n0*(2*n+5) - sum(t*(t-1)*(2*t+5)) - sum(u*(u-1)*(2*u+5))) / 18 +
+          t2 * u2 / (2 * n0)
+    if (n > 2)
+        v <- v + sum(t*(t-1)*(t-2)) * sum(u*(u-1)*(u-2)) / (9 * n0 * (n - 2))
+    denom <- (n0 - t2) * (n0 - u2) / 4      # square of tau_b's denominator
+    if (!is.finite(denom) || denom <= 0) return(NA_real_)
+    v / denom
+}
+
+
+#' Test of H0: tau_b = 0
+#'
+#' [0.32.6] B-112. tau_b can be 0 while x and y are related (a U shape, say). The
+#' variance under independence is then too small and the independence test
+#' rejects up to 14% of the time at a nominal 5%, at any n. The Hawkins SE with a
+#' t(n - 2) cutoff is right there, but too small in small samples and with
+#' lopsided categories: up to 15% under plain independence. So
+#'   "zero"          rejects only if both do: the larger of the two p-values.
+#'   "Hawkins"       estimate / se, t(n - 2).
+#'   "independence"  estimate / se_null, normal. A test that x and y are
+#'                   unrelated, not that tau_b is 0.
+#' @param se       SE at the estimate; NA leaves only the independence test
+#' @param se_null  SE under independence, from .var_taub_null()
+#' @return list(p, statistic, se, scale)
+#' @noRd
+.taub_zero_test <- function(est, se, se_null, n, ha,
+                            null_test = c("zero", "Hawkins", "independence")) {
+    null_test <- match.arg(null_test)
+    tail_p <- function(q, cdf) switch(ha,
+        "two-sided" = 2 * cdf(-abs(q)),
+        "greater"   = cdf(-q),
+        "less"      = cdf(q))
+    ind <- if (!is.na(se_null) && se_null > 0)
+        list(p = tail_p(est / se_null, stats::pnorm), statistic = est / se_null,
+             se = se_null, scale = "independence SE")
+    # se = 0 happens at |tau_b| = 1, where the Hawkins SE says nothing.
+    haw <- if (!is.na(se) && se > 1e-10 && n > 2)
+        list(p = tail_p(est / se, function(q) stats::pt(q, n - 2)),
+             statistic = est / se, se = se, scale = "SE at the estimate, t")
+    out <- switch(null_test,
+        independence = ind,
+        Hawkins      = haw,
+        zero         = if (is.null(ind)) haw else if (is.null(haw)) ind
+                       else if (haw$p >= ind$p) haw else ind)
+    if (is.null(out)) list(p = NA_real_, statistic = NA_real_, se = NA_real_,
+                           scale = NA_character_) else out
+}
+
+
 ## == #2  h\u2081 Hajek projections ==================================================
 
 #' Compute Hajek h\u2081 projections for \u03c4_b
@@ -253,6 +346,12 @@
 #' @param ha      Alternative: "two-sided" | "greater" | "less"
 #' @param w       Observation weights (not yet supported for Hawkins; reserved)
 #' @param n_boot  Bootstrap resamples when method = "bootstrap"
+#' @param null_test What the p-value tests. \code{"zero"} (default): that tau_b
+#'   is 0, whether or not x and y are related in some other way; it rejects only
+#'   if both of the next two do. \code{"Hawkins"}: the same hypothesis from the
+#'   Hawkins SE alone, with a t(n - 2) cutoff; too eager in small samples and with
+#'   lopsided categories. \code{"independence"}: that x and y are unrelated.
+#'   With \code{method = "delta"} only \code{"independence"} is available.
 #' @return A \code{corr_fit} object with measure = "tau_b"
 #' @export
 corr_tau_b <- function(x,
@@ -265,15 +364,27 @@ corr_tau_b <- function(x,
                         w       = NULL,
                         n_boot  = 2000L,
                          test_assumptions  = FALSE,
-                         alpha_assumptions = 0.05) {
+                         alpha_assumptions = 0.05,
+                         null_test = c("zero", "Hawkins", "independence")) {
     method <- match.arg(method)
+    null_given <- !missing(null_test)
+    null_test  <- match.arg(null_test)
     # [0.31.30] OPEN-12: "auto" was declared in match.arg() and never
     # resolved, so .method came back as the literal string "auto" and
     # .se as NA -- the documented default was non-functional. Phase P
     # could not have found this: .fit_method_guard() forced these
     # measures to delta, so the harness never called them by default.
-    # delta is the analytic default; Hawkins and bootstrap are alternatives.
-    if (identical(method, "auto")) method <- "delta"
+    # [0.32.1] B-58: "auto" now resolves to Hawkins, NOT delta. The delta
+    # branch below carries a no-ties NULL variance (Kendall 1938 eq. 6) used
+    # as a non-null one. On tied data -- tau_b's whole domain -- that SE is
+    # too small at the null (coverage .897 against nominal .95) and too large
+    # away from it (up to 1.000). The Hawkins gradient is algebraically
+    # Cliff & Charlin (1991) eq. (20), a non-null variance computed from the
+    # data, and measures 0.99-1.02 against the true sd at every tied cell
+    # tested. Cost is the same to within 1% at n = 100: both are dominated by
+    # .tau_b_stats, not by the variance. See claude/coding_handoff_20261220.md
+    # section 4.8 and claude/patch_draft_tau_variance.md v4.
+    if (identical(method, "auto")) method <- "Hawkins"
     transform   <- match.arg(transform)
     .check_retired_method(method, "corr_tau()")
     ha     <- match.arg(ha)
@@ -319,7 +430,7 @@ corr_tau_b <- function(x,
     tau_b <- ts$tau_b
 
     # -- SE path ---------------------------------------------------------------
-    se <- NA_real_;  z_se <- NA_real_
+    se <- NA_real_;  z_se <- NA_real_;  se_null <- NA_real_
     ci_lower <- NA_real_;  ci_upper <- NA_real_
     p_value  <- NA_real_
     h1_N <- h1_Qx <- h1_Qy <- g_vec <- g_z_vec <- S3_mat <- NULL
@@ -359,26 +470,38 @@ corr_tau_b <- function(x,
             z_se  <- if (!is.na(se) && abs(tau_b)<1) se/(1-tau_b^2) else NA_real_
         }
 
-        # -- CI and p-value (Fisher z preferred) ------------------------------
+        # -- Null SE, for the p-value only ------------------------------------
+        # [0.32.1] B-58. The in-fit p-value tests H0: tau_b = 0, so the SE
+        # it needs is the SE AT tau = 0, under ties -- not the SE at the
+        # estimate. O(1) given the margins, so this costs nothing.
+        v_null  <- .var_taub_null(xv, yv)
+        se_null <- if (is.na(v_null)) NA_real_ else sqrt(max(0, v_null))
+
+        # -- CI (Fisher z preferred) ------------------------------------------
         if (!is.na(z_se) && z_se > 0 && abs(tau_b) < 1) {
             za2      <- qnorm(1 - alpha/2)
             z_tau    <- atanh(tau_b)
             ci_lower <- tanh(z_tau - za2 * z_se)
             ci_upper <- tanh(z_tau + za2 * z_se)
-            p_value  <- switch(ha,
-                "two-sided" = 2*pnorm(-abs(z_tau)/z_se),
-                "greater"   = pnorm(z_tau/z_se, lower.tail=FALSE),
-                "less"      = pnorm(z_tau/z_se, lower.tail=TRUE))
         } else if (!is.na(se) && se > 0) {
             # Fallback: symmetric CI
             za2      <- qnorm(1 - alpha/2)
             ci_lower <- tau_b - za2 * se
             ci_upper <- tau_b + za2 * se
-            p_value  <- switch(ha,
-                "two-sided" = 2*pnorm(-abs(tau_b)/se),
-                "greater"   = pnorm(tau_b/se, lower.tail=FALSE),
-                "less"      = pnorm(tau_b/se, lower.tail=TRUE))
         }
+
+        # -- p-value for H0: tau_b = 0 ----------------------------------------
+        # [0.32.6] B-112: see .taub_zero_test(). method = "delta" has only an SE
+        # that assumes independence, so it can only test independence. The CI
+        # above always uses the SE at the estimate.
+        if (method == "delta") {
+            if (null_given && null_test != "independence")
+                warning("method = 'delta' assumes independence, so the p-value ",
+                        "tests independence. Use method = 'Hawkins' to test ",
+                        "tau_b = 0.", call. = FALSE)
+            null_test <- "independence"
+        }
+        p_value <- .taub_zero_test(tau_b, se, se_null, n, ha, null_test)$p
     }
 
     # -- G: all-ties warning (fire regardless of warn)
@@ -399,6 +522,7 @@ corr_tau_b <- function(x,
         .z_se      = z_se,
         .z_transform  = "atanh",
         .p_value   = p_value,
+        .se_null   = se_null,   # [0.32.1] B-58: SE at tau_b = 0, ties included
         .ci_lower  = ci_lower,
         .ci_upper  = ci_upper,
         # Hawkins projections (NULL for Fisher/simple/bootstrap)
@@ -414,6 +538,7 @@ corr_tau_b <- function(x,
         .data_hash = data_hash
     )
     # Store \u03c4_b-specific extras
+    fit$.null_test <- null_test
     fit$.C       <- ts$C;    fit$.D     <- ts$D
     fit$.T_x     <- ts$T_x;  fit$.T_y   <- ts$T_y;  fit$.T_xy <- ts$T_xy
     fit$.Q_x     <- ts$Q_x;  fit$.Q_y   <- ts$Q_y
@@ -423,6 +548,7 @@ corr_tau_b <- function(x,
     fit$.S3      <- S3_mat
     fit$.tau_a   <- (ts$C - ts$D) / ts$n_pairs   # Kendall's \u03c4_a for reference
     # Raw vectors \u2014 used by breakdown.corr_fit(type = "threshold") in session 3.1
+    fit$.margins <- .obs_margins(xv, yv)   # [0.32.2] planning input for power()/size()
     fit$.xv      <- xv
     fit$.yv      <- yv
     .post_process_fit(fit,
@@ -451,27 +577,8 @@ power.corr_fit <- function(x, n = NULL, r0 = 0, r1 = NULL, alpha = NULL,
     r1_use    <- r1    %||% x$.estimate
     n_use     <- n     %||% x$.n
 
-    # -- \u03c4_b: exact Fisher z power with tie-corrected SE ----------------------
-    if (identical(x$.measure, "tau_b")) {
-        if (is.null(r1_use) || is.na(r1_use))
-            stop("power(): provide r1 or a corr_fit with a valid \u03c4_b estimate.",
-                 call. = FALSE)
-        # Asymptotic SE(\u03c4_b) \u2248 sqrt((2(2n+5))/(9n(n-1)))
-        se_n <- sqrt((2 * (2*n_use + 5)) / (9 * n_use * (n_use - 1)))
-        z_se_n <- se_n / (1 - r1_use^2)   # Fisher z scale
-        za <- qnorm(1 - alpha_use / if (ha=="two-sided") 2 else 1)
-        z_nc <- abs(atanh(r1_use) - atanh(r0)) / z_se_n
-        pwr <- switch(ha,
-            "two-sided" = pnorm(z_nc - za) + pnorm(-z_nc - za),
-            "greater"   = pnorm(z_nc - za),
-            "less"      = pnorm(z_nc - za))
-        return(structure(list(
-            power = pwr, n = n_use, r0 = r0, r1 = r1_use,
-            alpha = alpha_use, scale = scale, ha = ha,
-            measure = "tau_b", estimand = "tau_b",
-            variance_src = "Fisher_z_tau_b"
-        ), class = "corr_power"))
-    }
+    # [0.32.2] tau_b, tau_c and somers_d are handled in
+    # 04d_corrInfer_tau_planning.R, which wraps this function.
 
     # -- Cram\u00e9r's V: chi\u00b2 path -------------------------------------------------
     if (identical(x$.measure, "cramers_v")) {
@@ -543,36 +650,6 @@ size.corr_fit <- function(x, power=0.80, r0=0, r1=NULL, alpha=NULL,
     ha        <- match.arg(ha)
     alpha_use <- alpha %||% x$.alpha %||% 0.05
     r1_use    <- r1    %||% x$.estimate
-
-    if (identical(x$.measure, "tau_b")) {
-        if (is.null(r1_use)||is.na(r1_use))
-            stop("size(): provide r1.", call.=FALSE)
-        za <- qnorm(1-alpha_use/if(ha=="two-sided")2 else 1)
-        zb <- qnorm(power)
-        # SE(atanh \u03c4_b) \u2248 sqrt((2(2n+5))/(9n(n-1))\u00b71/(1-\u03c4\u00b2)\u00b2) \u2192 invert
-        # Approximate: use 1/sqrt(n/2) scaling (conservative)
-        # Exact: solve numerically via binary search
-        pf <- function(n_try) {
-            se_n  <- sqrt((2*(2*n_try+5))/(9*n_try*(n_try-1)))
-            z_se  <- se_n / (1-r1_use^2)
-            z_nc  <- abs(atanh(r1_use)-atanh(r0)) / z_se
-            switch(ha,"two-sided"=pnorm(z_nc-za)+pnorm(-z_nc-za),pnorm(z_nc-za))
-        }
-        n_lo <- 3L;  n_hi <- 10L
-        for (iter in seq_len(30)) { if(pf(n_hi)>=power) break; n_hi<-n_hi*2L }
-        for (iter in seq_len(60)) {
-            n_mid<-as.integer((n_lo+n_hi)/2)
-            if(pf(n_mid)<power) n_lo<-n_mid else n_hi<-n_mid
-            if(n_hi-n_lo<=1L) break
-        }
-        n_req <- n_hi
-        return(structure(list(n=n_req, power=power, power_achieved=pf(n_req),
-                              r0=r0, r1=r1_use, alpha=alpha_use,
-                              scale=scale, ha=ha,
-                              measure="tau_b", estimand="tau_b",
-                              variance_src="Fisher_z_tau_b"),
-                         class="corr_size"))
-    }
 
     # Cram\u00e9r's V
     if (identical(x$.measure, "cramers_v")) {
@@ -1126,6 +1203,7 @@ corr_tau_c <- function(x,
         .data_hash = data_hash
     )
     fit$.r      <- r;     fit$.c_col <- c_col;  fit$.m <- m
+    fit$.margins <- .obs_margins(xv, yv)   # [0.32.2] planning input for power()/size()
     fit$.C      <- ts$C;  fit$.D     <- ts$D
     fit$.tau_a  <- (ts$C - ts$D) / ts$n_pairs   # reference: Kendall's \u03c4_a
     fit$.tau_b  <- ts$tau_b                       # reference: \u03c4_b on same data
@@ -1162,14 +1240,24 @@ corr_tau_c <- function(x,
                             w      = NULL,
                             n_boot = 2000L,
                          test_assumptions  = FALSE,
-                         alpha_assumptions = 0.05) {
+                         alpha_assumptions = 0.05,
+                            null_test = c("zero", "Hawkins", "independence")) {
         method <- match.arg(method)
+        null_given <- !missing(null_test)
+        null_test  <- match.arg(null_test)
         ha     <- match.arg(ha)
 
         # Unweighted: delegate entirely to session 2.5
         if (is.null(w))
-            return(.corr_tau_b_2_5(x=x, y=y, data=data, alpha=alpha,
-                                    method=method, ha=ha, w=NULL, n_boot=n_boot))
+            return(if (null_given)
+                .corr_tau_b_2_5(x=x, y=y, data=data, alpha=alpha, method=method,
+                                ha=ha, w=NULL, n_boot=n_boot, null_test=null_test)
+            else
+                .corr_tau_b_2_5(x=x, y=y, data=data, alpha=alpha, method=method,
+                                ha=ha, w=NULL, n_boot=n_boot))
+        if (null_given)
+            warning("null_test = is not available with weights; ignored.",
+                    call.=FALSE)
 
         # -- Weighted path -----------------------------------------------------
         # Parse data / column names
@@ -1453,105 +1541,11 @@ corr_tau_c <- function(x,
 
 
 
-## == #13  power() and size() extensions for \u03c4_c ===============================
+## == #13  power() and size() for \u03c4_c: see 04d_corrInfer_tau_planning.R ====
 ##
-## Supersede the session 2.5 definitions. Added \u03c4_c branch using the Noether-
-## based SE approximation scaled by 2m/(m\u22121):
-##   SE(\u03c4_c) \u2248 [2m/(m\u22121)] \u00b7 sqrt((2(2n+5)) / (9n(n\u22121)))
-## This is more accurate than the generic 1/sqrt(n\u22123) for ordinal tables.
-## The power/size path for all other measures is unchanged from session 2.5.
-
-{
-    .power_corr_fit_2_5 <- power.corr_fit   # capture session 2.5 version
-
-    #' @noRd
-    power.corr_fit <- function(x, n=NULL, r0=0, r1=NULL, alpha=NULL,
-                                scale = NULL,
-                                ha=c("two-sided","greater","less"), ...) {
-        scale     <- match.arg(scale)
-        ha        <- match.arg(ha)
-        alpha_use <- alpha %||% x$.alpha %||% 0.05
-        r1_use    <- r1    %||% x$.estimate
-        n_use     <- n     %||% x$.n
-
-        # -- \u03c4_c: Noether-scaled SE via table dimensions ----------------------
-        if (identical(x$.measure, "tau_c")) {
-            if (is.null(r1_use) || is.na(r1_use))
-                stop("power(): provide r1 for \u03c4_c.", call.=FALSE)
-            m_use <- x$.m %||% 2L
-            pf <- function(n_try) {
-                se_n   <- (2*m_use / (m_use - 1)) *
-                           sqrt((2*(2*n_try + 5)) / (9 * n_try * (n_try - 1)))
-                z_se_n <- se_n / (1 - r1_use^2)
-                z_nc   <- abs(atanh(r1_use) - atanh(r0)) / z_se_n
-                za     <- qnorm(1 - alpha_use / if (ha=="two-sided") 2 else 1)
-                switch(ha,
-                    "two-sided" = pnorm(z_nc - za) + pnorm(-z_nc - za),
-                    pnorm(z_nc - za))
-            }
-            return(structure(list(
-                power = pf(n_use),  n = n_use,  r0 = r0,  r1 = r1_use,
-                alpha = alpha_use,  scale = scale,  ha = ha,
-                measure = "tau_c",  estimand = "tau_c",
-                variance_src = "Noether_tau_c"
-            ), class = "corr_power"))
-        }
-
-        # All other measures: delegate to session 2.5
-        .power_corr_fit_2_5(x=x, n=n, r0=r0, r1=r1, alpha=alpha,
-                             scale=scale, ha=ha, ...)
-    }
-}
-
-{
-    .size_corr_fit_2_5 <- size.corr_fit   # capture session 2.5 version
-
-    #' @noRd
-    size.corr_fit <- function(x, power=0.80, r0=0, r1=NULL, alpha=NULL,
-                               scale = NULL,
-                               ha=c("two-sided","greater","less"), ...) {
-        scale     <- match.arg(scale)
-        ha        <- match.arg(ha)
-        alpha_use <- alpha %||% x$.alpha %||% 0.05
-        r1_use    <- r1    %||% x$.estimate
-
-        # -- \u03c4_c: binary search on Noether-scaled power -----------------------
-        if (identical(x$.measure, "tau_c")) {
-            if (is.null(r1_use) || is.na(r1_use))
-                stop("size(): provide r1 for \u03c4_c.", call.=FALSE)
-            m_use <- x$.m %||% 2L
-            pf <- function(n_try) {
-                se_n   <- (2*m_use / (m_use - 1)) *
-                           sqrt((2*(2*n_try + 5)) / (9 * n_try * (n_try - 1)))
-                z_se_n <- se_n / (1 - r1_use^2)
-                z_nc   <- abs(atanh(r1_use) - atanh(r0)) / z_se_n
-                za     <- qnorm(1 - alpha_use / if (ha=="two-sided") 2 else 1)
-                switch(ha,
-                    "two-sided" = pnorm(z_nc - za) + pnorm(-z_nc - za),
-                    pnorm(z_nc - za))
-            }
-            n_lo <- 3L;  n_hi <- 10L
-            for (iter in seq_len(30)) { if (pf(n_hi) >= power) break; n_hi <- n_hi * 2L }
-            for (iter in seq_len(60)) {
-                n_mid <- as.integer((n_lo + n_hi) / 2)
-                if (pf(n_mid) < power) n_lo <- n_mid else n_hi <- n_mid
-                if (n_hi - n_lo <= 1L) break
-            }
-            n_req <- n_hi
-            return(structure(list(
-                n = n_req,  power = power,  power_achieved = pf(n_req),
-                r0 = r0,  r1 = r1_use,  alpha = alpha_use,
-                scale = scale,  ha = ha,
-                measure = "tau_c",  estimand = "tau_c",
-                variance_src = "Noether_tau_c",  m = m_use
-            ), class = "corr_size"))
-        }
-
-        # All other measures: delegate to session 2.5
-        .size_corr_fit_2_5(x=x, power=power, r0=r0, r1=r1, alpha=alpha,
-                            scale=scale, ha=ha, ...)
-    }
-}
+## [0.32.2] The block that stood here used SE(tau_c) = [2m/(m-1)] * SE(tau_a).
+## tau_c is [m/(m-1)] * tau_a, so that SE was twice too large before ties were
+## even considered, and size() asked for roughly four times the n.
 
 
 ## == End of 04_corrInfer_tau.R ========================================

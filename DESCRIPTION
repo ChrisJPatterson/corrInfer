@@ -2,8 +2,8 @@ Package: corrInfer
 Type: Package
 Title: Statistical Inference for Correlation Coefficients Across
         Variable Types
-Version: 0.31.43
-Date: 2026-08-16
+Version: 0.32.12
+Date: 2026-12-23
 Authors@R: person(
     given   = "Chris",
     family  = "Patterson",
@@ -37,6 +37,7 @@ Collate:
     '04_corrInfer_spearman.R'
     '04_corrInfer_tau.R'
     '04c_corrInfer_power_dispatch.R'
+    '04d_corrInfer_tau_planning.R'
     '04b_corrInfer_multicompare.R'
     '05_corrInfer_eta.R'
     '05_corrInfer_partial.R'
@@ -48,6 +49,7 @@ Collate:
     '07_corrInfer_dcor.R'
     '07_corrInfer_icc.R'
     '07_corrInfer_survival.R'
+    '07_corrInfer_auc.R'
     '08_corrInfer_compare.R'
     '08_corrInfer_profile.R'
     '09_corrInfer_dispatch.R'

@@ -35,8 +35,11 @@
 #'     `"blomqvist"`, `"hoeffding_d"`, `"dcor"`): a list or two-column
 #'     data frame where `data[[1]]` is x and `data[[2]]` is y; or pass
 #'     vectors directly to the measure-specific function.
+#'   * **`"auc_delong"`**: `data[[1]]` is the score and `data[[2]]` the
+#'     two-class label. For three or more classes add
+#'     `estimand = "Hand-Till"` and `score_type`; see [corr_auc()].
 #'   * **Three-vector measures** (`"partial_r"`, `"semi_partial_r"`,
-#'     `"auc_delong"`, `"harrell_c"`, `"uno_c"`): a list where `data[[1]]`,
+#'     `"harrell_c"`, `"uno_c"`): a list where `data[[1]]`,
 #'     `data[[2]]`, `data[[3]]` are the required inputs.
 #'   * **`"polychoric"`**: a data frame, a two-element list, or a raw
 #'     contingency table; or pass `tab=` directly.
@@ -196,8 +199,8 @@ corr <- function(data = NULL, ..., measure = "mcc",
         # silently ignores whatever the caller asked for. That is exactly how
         # the manifest came to enumerate delta/Hawkins/bootstrap strata for
         # these measures that were all the same computation (OPEN-11).
-        auc_delong     = corr_auc(data[[1L]], data[[2L]], data[[3L]],
-                                  method = method, ...),
+        # [0.32.7] AUC takes (score, label); it is not a survival measure.
+        auc_delong     = corr_auc(data[[1L]], data[[2L]], method = method, ...),
         harrell_c      = corr_harrell(data[[1L]], data[[2L]], data[[3L]],
                                       method = method, ...),
         uno_c          = corr_uno(data[[1L]], data[[2L]], data[[3L]],

@@ -32,6 +32,61 @@ PUB-BW2000-C2-R05	spearman	z_se_coefficient	bw_c2_args	1.125	1e-12	published	Bon
 PUB-BW2000-C2-R09	spearman	z_se_coefficient	bw_c2_args	1.405	1e-12	published	Bonett & Wright 2000 Eq.3: c^2 = 1 + theta^2/2; at theta = 0.9 this is 1.405	NA	NA	NA	NA	pending
 REG-OPEN25-MCC-DELTA	mcc	power	tab_mcc_open25	0.99994132	1e-07	identity	OPEN-25: power from V = .mcc_var_from_fit(), delta method, Fisher scale	NA	NA	NA	NA	pending
 REG-OPEN25-MCC-HAWKINS	mcc	power	tab_mcc_open25	0.9927125	1e-07	identity	OPEN-25: same table, Hawkins V (74% larger) must give a DIFFERENT power	NA	NA	NA	NA	pending
+IND-RANKBIS-TIED	rank_biserial	estimate	xy_bin_tied	0.368	1e-12	independent	2U/(n1 n0) - 1 with half credit for ties; stats::wilcox.test	NA	NA	NA	NA	pending
+IND-AUC-TIED	auc_delong	estimate	xy_bin_tied	0.684	1e-12	independent	U/(n1 n0) with half credit for ties; stats::wilcox.test	NA	NA	NA	NA	pending
+REG-B108-SIZE-TAU_B	tau_b	size	xy_ord	55	1e-09	independent	B-108 hybrid planning variance, uniform 5-point margins, r1 = .3, 80%	NA	NA	NA	NA	pending
+REG-B108-SIZE-TAU_C	tau_c	size	xy_ord	55	1e-09	independent	B-108 hybrid planning variance, uniform 5-point margins, r1 = .3, 80%	NA	NA	NA	NA	pending
+REG-B108-SIZE-SOMERS_D	somers_d	size	xy_ord	55	1e-09	independent	B-108 hybrid planning variance, uniform 5-point margins, r1 = .3, 80%	NA	NA	NA	NA	pending
+PUB-KAPPA-SE-DELTA	kappa	se	tab_cohen60	0.0510018155760779	1e-10	published	Fleiss, Cohen & Everitt 1969 large-sample SE on Cohen 1960 Table 2	NA	NA	NA	NA	pending
+PUB-KAPPA-QUAD-SE-DELTA	kappa	se	tab_cohen60	0.0664536815910782	1e-10	published	Fleiss, Cohen & Everitt 1969 large-sample SE, quadratic weights	NA	NA	NA	NA	pending
+PUB-KAPPA-SE-FLEISS	kappa	se	tab_cohen60	0.0510018155760779	1e-10	published	Fleiss, Cohen & Everitt 1969 large-sample SE on Cohen 1960 Table 2	NA	NA	NA	NA	pending
+PUB-KAPPA-QUAD-SE-FLEISS	kappa	se	tab_cohen60	0.0664536815910782	1e-10	published	Fleiss, Cohen & Everitt 1969 large-sample SE, quadratic weights	NA	NA	NA	NA	pending
+PUB-ICC21-CI-LO	icc	ci_lower	mat_sf79	0.0187865133747121	1e-09	published	Shrout & Fleiss 1979 eq. (7) on their Table 2 ratings	NA	NA	NA	NA	pending
+PUB-ICC21-CI-HI	icc	ci_upper	mat_sf79	0.761084369648953	1e-09	published	Shrout & Fleiss 1979 eq. (7) on their Table 2 ratings	NA	NA	NA	NA	pending
+IND-TETRA-NEAREQUAL	tetrachoric	estimate	tab_tetra_nearequal	0.720397670350751	1e-06	independent	root of Phi2(h,k;rho) = a/n by separate quadrature; 0.32.3 returned about -1	NA	NA	NA	NA	pending
+IND-TETRA-INDEP-SE	tetrachoric	se	tab_2x2_a	0.111072073453959	1e-06	independent	median split, independence: SE(rho) = (pi/2)/sqrt(n)	NA	NA	NA	NA	pending
+IND-CCC-SE	ccc	z_se	xy_cont	0.159040265072672	1e-10	independent	Lin 1989 variance with the last two coefficients 2 and 1/2	NA	NA	NA	NA	pending
+IND-PBIS-SE	point_biserial	se	xy_bin	0.103679550163295	1e-10	independent	influence function of Pearson r with a 0/1 variable	NA	NA	NA	NA	pending
+IND-BIS-SE	biserial	se	xy_bin	0.130245772250894	1e-08	independent	influence function of r_pb g(p), g' by finite difference	NA	NA	NA	NA	pending
+IND-LAMBDA-SE	gk_lambda	se	tab_cohen60	0.0619677335427131	1e-07	independent	finite-difference gradient, multinomial delta method	NA	NA	NA	NA	pending
+IND-TAUB-NULLVAR	tau_b	null_variance	xy_ties7	0.123809523809524	1e-12	independent	full enumeration of the permutation distribution, n = 7	NA	NA	NA	NA	pending
+IND-V-SE	cramers_v	se	tab_2x4_skew	0.0455873777494745	1e-06	independent	finite-difference gradient, multinomial delta method	NA	NA	NA	NA	pending
+IND-GKTAU-COL-SE	gk_tau	se	tab_2x4_skew	0.0593763799296388	1e-06	independent	finite-difference gradient, multinomial delta method, direction = col	NA	NA	NA	NA	pending
+IND-LAMBDA-SYM-SE	gk_lambda	se	tab_2x4_skew	0.0588826327142046	1e-06	independent	finite-difference gradient, multinomial delta method, direction = sym	NA	NA	NA	NA	pending
+IND-PAIRED-MCC-SE	mcc	paired_se_ratio	df_paired3	1	0.03	independent	compare() SE over the jackknife SE of the difference, default methods	NA	NA	NA	NA	pending
+IND-PAIRED-KAPPA-SE	kappa	paired_se_ratio	df_paired3	1	0.03	independent	compare() SE over the jackknife SE of the difference, default methods	NA	NA	NA	NA	pending
+IND-PAIRED-V-SE	cramers_v	paired_se_ratio	df_paired3	1	0.03	independent	compare() SE over the jackknife SE of the difference, default methods	NA	NA	NA	NA	pending
+IND-TAUB-INDEP-XSHAPE	tau_b	p_value	xy_xshape	0.00138848477871181	1e-09	independent	stats::cor.test(kendall, exact = FALSE), ties included	NA	NA	NA	NA	pending
+IND-TAUB-HAWKINS-XSHAPE	tau_b	p_value	xy_xshape	0.027905796680368	1e-09	independent	Hawkins SE restated from sign matrices, t(n-2)	NA	NA	NA	NA	pending
+IND-TAUB-ZERO-XSHAPE	tau_b	p_value	xy_xshape	0.027905796680368	1e-09	independent	default test: the larger of the two p-values above	NA	NA	NA	NA	pending
+IND-TAUB-INDEP-LOPSIDED	tau_b	p_value	xy_lopsided	0.058599417637924	1e-09	independent	stats::cor.test(kendall, exact = FALSE), ties included	NA	NA	NA	NA	pending
+IND-TAUB-HAWKINS-LOPSIDED	tau_b	p_value	xy_lopsided	0.00649720729713416	1e-09	independent	Hawkins SE restated from sign matrices, t(n-2)	NA	NA	NA	NA	pending
+IND-TAUB-ZERO-LOPSIDED	tau_b	p_value	xy_lopsided	0.058599417637924	1e-09	independent	default test: the larger of the two p-values above	NA	NA	NA	NA	pending
+IND-AUC-SE	auc_delong	se	auc_pair	0.0518449673644959	1e-12	independent	DeLong, DeLong & Clarke-Pearson 1988 SE from the full matrix of pairs	NA	NA	NA	NA	pending
+IND-AUC-PAIRED-SE	auc_delong	paired_se	auc_pair	0.0956718994698973	1e-12	independent	DeLong paired SE from the full matrix of pairs; 0.32.6 gave twice this	NA	NA	NA	NA	pending
+IND-AUC-TEST	auc_delong	p_value	auc_pair	1.67477822764659e-05	1e-12	independent	logit Wald test of AUC = 0.5; test() default null (OPEN-22)	NA	NA	NA	NA	pending
+IND-AUC-SIZE	auc_delong	n	auc_pair	68	0.5	independent	n for AUC .7 against .5, equal groups, 80% power; 0.32.6 said 14	NA	NA	NA	NA	pending
+IND-UNO-TIED	uno_c	estimate	surv_pair	0.63836601391664	1e-12	independent	Uno's C with half credit for tied scores; 0.32.7 gave none (B-129)	NA	NA	NA	NA	pending
+IND-HARRELL-PAIRED-SE	harrell_c	paired_se	surv_pair	0.0659585838634296	1e-12	independent	influence of a difference of two ratios of pair counts (B-129)	NA	NA	NA	NA	pending
+IND-UNO-PAIRED-SE	uno_c	paired_se	surv_pair	0.0677822079081341	1e-12	independent	influence of a difference of two weighted ratios; 0.32.7 was sqrt(n) too small (B-129)	NA	NA	NA	NA	pending
+IND-HARRELL-TIME-TIED	harrell_c	estimate	surv_tied	0.71952296819788	1e-12	independent	a subject censored at t outlives an event at t, as in survival::concordance() (B-130)	NA	NA	NA	NA	pending
+IND-UNO-TIME-TIED	uno_c	estimate	surv_tied	0.698792586509249	1e-12	independent	as above, with the censoring curve stepped once per distinct time (B-130)	NA	NA	NA	NA	pending
+IND-UNO-TIME-TIED-SE	uno_c	se	surv_tied	0.0484193795361675	1e-12	independent	influence SE with tied times; survival::concordance() gives the same (B-130)	NA	NA	NA	NA	pending
+IND-UNO-ROW-ORDER	uno_c	estimate	surv_tied	0.698792586509249	1e-12	independent	the same data with rows reversed; 0.32.8 gave a different answer (B-130)	NA	NA	NA	NA	pending
+IND-HT-CLASS	auc_delong	estimate	ht_4	0.892492923742924	1e-12	independent	Hand & Till 2001: mean of pairwise AUCs, one score per class	NA	NA	NA	NA	pending
+IND-HT-SHARED	auc_delong	estimate	ht_4	0.772008084508085	1e-12	independent	mean of pairwise AUCs, one shared score and ordered classes	NA	NA	NA	NA	pending
+IND-HT-CLASS-SE	auc_delong	se	ht_4	0.0180257141447891	1e-10	independent	delete-one jackknife within classes	NA	NA	NA	NA	pending
+IND-HT-SHARED-SE	auc_delong	se	ht_4	0.0296375566855921	1e-10	independent	delete-one jackknife within classes	NA	NA	NA	NA	pending
+IND-HT-CLASS-PAIRED-SE	auc_delong	paired_se	ht_4	0.0387770398029385	1e-10	independent	jackknife of the difference	NA	NA	NA	NA	pending
+IND-HT-SHARED-PAIRED-SE	auc_delong	paired_se	ht_4	0.0491145039006049	1e-10	independent	jackknife of the difference	NA	NA	NA	NA	pending
+IND-HT-CI-LOWER	auc_delong	ci_lower	ht_4	0.850692409415357	1e-10	independent	logit interval, t cutoff with Satterthwaite df from jackknife variances (B-131)	NA	NA	NA	NA	pending
+IND-HT-CONFINT-80	auc_delong	ci_upper	ht_4	0.913735639213714	1e-10	independent	the same at another level, through confint()	NA	NA	NA	NA	pending
+IND-HT-TEST-P	auc_delong	test_p	ht_4	0.0468881462918884	1e-10	independent	test() of M = 0.85 with the same t cutoff	NA	NA	NA	NA	pending
+IND-HT-PAIRED-P	auc_delong	p_value	ht_4	0.00119104484759142	1e-10	independent	paired difference, t cutoff with df from the difference's own variances	NA	NA	NA	NA	pending
+IND-AUC-UNEQ-CI	auc_delong	ci_lower	auc_uneq	0.657743196469261	1e-10	independent	15 against 45: t cutoff, Satterthwaite df from jackknife variances (B-133)	NA	NA	NA	NA	pending
+IND-AUC-UNEQ-PAIRED-P	auc_delong	p_value	auc_uneq	0.40996983895414	1e-10	independent	paired difference, same rule	NA	NA	NA	NA	pending
+IND-AUC-NEAR-EQUAL-CI	auc_delong	ci_lower	auc_uneq	0.668085870548943	1e-10	independent	16 against 45: still the normal cutoff	NA	NA	NA	NA	pending
+IND-HT-BOOT-DF	auc_delong	t_df	ht_4	55.4863897083694	1e-08	independent	a bootstrap fit takes the same df (B-134)	NA	NA	NA	NA	pending
 SE-ID-PEARSON	pearson	se	xy_se	1	1e-08	identity	delta method: .z_se == .se * |dg/dtheta| at theta = .estimate	NA	NA	NA	NA	pending
 SE-ID-SPEARMAN	spearman	se	xy_se	1	1e-08	identity	delta method: .z_se == .se * |dg/dtheta| at theta = .estimate	NA	NA	NA	NA	pending
 SE-ID-TAU-B	tau_b	se	xy_se_ord	1	1e-08	identity	delta method: .z_se == .se * |dg/dtheta| at theta = .estimate	NA	NA	NA	NA	pending
@@ -98,6 +153,7 @@ TEST-NULL0-NONZERO-GK-LAMBDA	gk_lambda	p_value	tab_3x3_a	1	1e-12	identity	p-valu
 TEST-NULL0-NONZERO-GK-TAU	gk_tau	p_value	tab_3x3_a	1	1e-12	identity	p-value at null=0 must be > 0; logit(0)=-Inf gives exactly 0	NA	NA	NA	NA	pending
 TEST-NULL0-NONZERO-THEIL-U	theil_u	p_value	tab_3x3_a	1	1e-12	identity	p-value at null=0 must be > 0; logit(0)=-Inf gives exactly 0	NA	NA	NA	NA	pending
 TEST-NULL0-SCALE-CHI2-CRAMERS-V	cramers_v	scale	tab_3x3_a	1	1e-12	identity	test(cramers_v, null=0) reports scale 'chi2' (pchisq branch)	NA	NA	NA	NA	pending
+TEST-NULL05-SCALE-LOGIT-HARRELL	harrell_c	scale	surv_se	1	1e-12	identity	statistic scale must match .z_transform; .z_se is logit (OPEN-22)	NA	NA	NA	NA	pending
 F21-SERIES-C3.5-Z0.4	pearson	hyp2f1	f21_grid	1.03196631971487	1e-12	independent	scipy.special.hyp2f1(0.5, 0.5, 3.5, 0.4)	NA	NA	NA	NA	pending
 F21-SERIES-C9.5-Z0.8	pearson	hyp2f1	f21_grid	1.02318730211504	1e-12	independent	scipy.special.hyp2f1(0.5, 0.5, 9.5, 0.8)	NA	NA	NA	NA	pending
 F21-SERIES-C29.5-Z0.95	pearson	hyp2f1	f21_grid	1.00835248152306	1e-12	independent	scipy.special.hyp2f1(0.5, 0.5, 29.5, 0.95)	NA	NA	NA	NA	pending

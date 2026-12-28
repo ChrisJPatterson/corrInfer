@@ -5,30 +5,23 @@
 # Date: 2026-05-26
 # -----------------------------------------------------------------------------
 #
-# Three concordance measures for survival/time-to-event outcomes:
-#
-# -- AUC (DeLong) -------------------------------------------------------------
-#   AUC = U / (n\u2081\u00b7n\u2080) = P(score_i > score_j | event_i=1, event_j=0)
-#   For binary outcome (ignoring censoring); standard Mann-Whitney AUC.
-#   SE: DeLong (1988) V-statistic variance.
-#   h\u2081: group-specific V-vectors stored in .h1_A (group-1) and .h1_B (group-0).
-#   Equivalent to rank-biserial r (session 2.12) for binary outcome.
-#   Note: For survival data with censoring, Harrell's C or Uno's C is preferred.
+# Concordance measures for survival/time-to-event outcomes. The two-class AUC
+# was here until 0.32.6 and is now in 07_corrInfer_auc.R.
 #
 # -- Harrell's C --------------------------------------------------------------
 #   C = #{concordant usable pairs} / #{usable pairs}
 #   Usable pair (i,j): t_i < t_j and event_i = 1 (i is uncensored).
+#     j censored at t_i also counts as outliving i (from 0.32.9).
 #   Concordant: risk_i > risk_j (subject i had higher predicted hazard).
 #   Ties: contribute 0.5 to the numerator.
 #   Ref: Harrell (1982) Prog. Cardiovasc. Dis. 25:103\u20139.
 #
-#   SE: DeLong-style V-vector decomposition on the usable-pair subset:
-#     V1_i = #{j: t_j>t_i, risk_i>risk_j} / #{j: t_j>t_i}    [event subjects]
-#     V0_j = #{i: t_i<t_j, status_i=1, risk_i>risk_j} / #{usable i's for j}
-#     SE(C) = \u221a(Var(V1)/n_ev + Var(V0)/n)
-#   Stored in .h1_A (events) and .h1_B (all subjects).
+#   SE: per-subject influence of a ratio of two degree-2 U-statistics,
+#     psi_i = (abar_i - C * bbar_i) / (usable pairs),  SE = sqrt(sum(psi_i^2))
+#   abar_i, bbar_i count the concordant and usable pairs containing subject i.
+#   Stored in .h1_A; equals the dfbeta of survival::concordance().
 #   Note: Harrell's C ignores censoring; biased downward when censoring is heavy.
-#   compare() paired: novel; requires same subjects (same time/status).
+#   compare() paired: .paired_concordance(); same subjects, same time/status.
 #
 # -- Uno's C ------------------------------------------------------------------
 #   IPCW-weighted concordance (Uno 2011):
@@ -38,12 +31,11 @@
 #   G(t) = Kaplan-Meier estimate of censoring survival at t (G(t) = P(C > t)).
 #   \u03c4 = truncation time (75th percentile of observed times by default).
 #   Ref: Uno (2011) Stat. Med. 30:1105\u20131117.
+#   Ties in risk: contribute 0.5, as for Harrell's C (from 0.32.8; 0 before).
 #
-#   SE: sandwich estimator via per-observation influence scores (Uno 2011, #3.3):
-#     \u03c8i = I(status_i=1, t_i\u2264\u03c4) \u00b7 {1{risk_i>risk_j} \u2212 C_U} / G(t_i)\u00b2
-#          summed over valid j's, then divided by denominator.
-#   Stored in .h1_A; SE = \u221a(\u03a3 \u03c8i\u00b2 / n).
-#   compare() paired: novel; stored .h1_A enables .paired_uno().
+#   SE: the same influence form with each pair weighted by 1/G(t_i)^2. The
+#   weights are treated as known. Stored in .h1_A; SE = sqrt(sum(psi_i^2)).
+#   compare() paired: .paired_concordance().
 #
 # -- Relationships -------------------------------------------------------------
 #   AUC = C = 0.5   \u27fa   no discriminatory ability
@@ -67,10 +59,10 @@
 # -- Sections ------------------------------------------------------------------
 #   #1  Survival parser      .parse_survival()
 #   #2  KM censoring         .km_censoring()
-#   #3  AUC / DeLong         .auc_delong_stats() / corr_auc()
+#   #3  Bootstrap resampler  .bootstrap_survival()
 #   #4  Harrell's C          .harrell_stats()   / corr_harrell()
 #   #5  Uno's C              .uno_stats()       / corr_uno()
-#   #6  Paired compare       .paired_harrell() / .paired_uno()
+#   #6  Paired compare       .paired_concordance()
 #   #7  .paired_hawkins()    adds survival dispatches
 #   #8  print / tidy         corr_fit extensions
 #   #9  corr() dispatcher    adds "auc_delong", "harrell_c", "uno_c"
@@ -122,91 +114,46 @@
 
 #' Kaplan-Meier estimate of the censoring survival function G(t) = P(C > t)
 #'
-#' Computed by reversing the event indicator: censored observations (status=0)
-#' are treated as "events" in the KM estimator for G(t).
+#' Returns G(t_i^-), the estimate just before each subject's own time, as IPCW
+#' weights need (Uno 2011).
 #'
-#' Returns G(t_i^-) \u2014 the KM estimate just before time t_i \u2014 for each
-#' observation i. This is the left-continuous version needed for IPCW weights
-#' (Uno 2011).
+#' [0.32.9] B-130. Subjects who share a time are handled together. An event at
+#' time u comes before a censoring at u, so subjects with an event at u are no
+#' longer at risk of censoring there. This is the rule of
+#' survival::concordance(). Until 0.32.8 the curve was stepped one row at a
+#' time, so with tied times the result depended on the order of the rows.
 #'
 #' @param time    Numeric time vector (length n)
 #' @param status  Integer status vector: 1=event, 0=censored
 #' @return n-vector of G(t_i^-) values, floored at a small epsilon
 #' @noRd
 .km_censoring <- function(time, status) {
-    n   <- length(time)
-    ord <- order(time)
-    t_ord <- time[ord];  s_ord <- status[ord]
-
-    G_prev   <- numeric(n)   # G just before each observation's time
-    current_G <- 1.0
-
-    for (k in seq_len(n)) {
-        G_prev[ord[k]] <- current_G
-        # If censored (status=0), the censoring distribution drops
-        if (s_ord[k] == 0L) {
-            n_at_risk <- n - k + 1L   # subjects still at risk (including k)
-            current_G <- current_G * (1 - 1 / n_at_risk)
-        }
-    }
-    pmax(G_prev, 1e-6)   # floor to avoid division by zero
+    u       <- sort(unique(time))
+    k       <- match(time, u)
+    n_cens  <- tabulate(k[status == 0L], length(u))
+    n_event <- tabulate(k[status == 1L], length(u))
+    at_risk <- rev(cumsum(rev(n_cens + n_event))) - n_event
+    step    <- ifelse(n_cens > 0L, 1 - n_cens / at_risk, 1)
+    G_prev  <- c(1, cumprod(step))[seq_along(u)]
+    pmax(G_prev[k], 1e-6)   # floor to avoid division by zero
 }
 
 
-## == #3  AUC / DeLong ========================================================
-
-#' Compute AUC, DeLong V-vectors, SE and h\u2081 scores for binary outcome
+#' Subjects known to outlive subject i, who had an event at time[i]
 #'
-#' AUC = U/(n\u2081\u00b7n\u2080) = P(score_1 > score_0).
-#' SE: DeLong (1988) via V-vectors (identical to rank-biserial from session 2.12).
-#'
-#' @param inp  Output of .parse_survival()
-#' @return Named list: AUC, r_rb (= 2*AUC-1), n1, n0, V1, V0, se, z_se, h1_A, h1_B
+#' [0.32.9] B-130. A subject censored at the same time counts as outliving i,
+#' as in survival::concordance(). Two events at the same time are not usable.
 #' @noRd
-.auc_delong_stats <- function(inp) {
-    score <- inp$risk
-    n1    <- inp$n_ev;  n0 <- inp$n - n1
-    if (n0 == 0L || n1 == 0L) return(list(AUC=NA_real_, r_rb=NA_real_,
-        n1=n1, n0=n0, V1=NULL, V0=NULL, se=NA_real_, z_se=NA_real_,
-        h1_A=NULL, h1_B=NULL))
-
-    y1 <- score[inp$event_idx];  y0 <- score[-inp$event_idx]
-    U  <- sum(outer(y1, y0, ">")) / (n1 * n0)
-    V1 <- vapply(seq_along(y1), function(i) mean(y1[i] > y0), numeric(1L))
-    V0 <- vapply(seq_along(y0), function(j) mean(y1 > y0[j]), numeric(1L))
-
-    se_auc <- sqrt(var(V1)/n1 + var(V0)/n0)
-    r_rb   <- 2*U - 1
-    se_rb  <- 2 * se_auc
-    z_se   <- if (abs(r_rb) < 1 && se_rb > 0) se_rb/(1-r_rb^2) else NA_real_
-
-    # h\u2081 on r_rb scale (= 2*(V - AUC)) for paired compare
-    h1_A <- 2*(V1 - U);  h1_B <- 2*(V0 - U)
-
-    list(AUC=U, r_rb=r_rb, n1=n1, n0=n0, V1=V1, V0=V0,
-         se=se_rb, z_se=z_se, h1_A=h1_A, h1_B=h1_B)
-}
+.outlives <- function(time, status, i)
+    which(time > time[i] | (time == time[i] & status == 0L))
 
 
-#' Fit an AUC inference object (DeLong SE, binary outcome)
+## == #3  Bootstrap resampler ==================================================
+
+#' Bootstrap resampler shared by the survival measures
 #'
-#' Equivalent to corr_rank_biserial() from session 2.12, recast for the
-#' survival/prediction framework. The primary estimand is AUC, ranging from 0 to 1.
-#' The stored r_rb = 2*AUC - 1 (ranging from -1 to 1) enables cross-measure compare().
-#'
-#' @param time   Observed times or column name
-#' @param status Event indicator (1=event) or column name
-#' @param risk   Predicted risk scores or column name
-#' @param data   Optional data frame
-#' @param alpha  Significance level
-#' @param ha     Alternative hypothesis direction
-#' @return corr_fit with measure = "auc_delong"
-#' @export
-
-#' Bootstrap resampler shared by all three survival measures
-#'
-#' All three share the `.parse_survival()` -> `stats_fn(inp)` contract, so one
-#' resampler covers them. Resamples SUBJECTS with replacement, re-parses, and
+#' Both share the `.parse_survival()` -> `stats_fn(inp)` contract, so one
+#' resampler covers both. Resamples SUBJECTS with replacement, re-parses, and
 #' recomputes.
 #'
 #' Two details that are easy to get wrong:
@@ -255,110 +202,18 @@
          n_boot_valid = length(v))
 }
 
-corr_auc <- function(time, status, risk, data=NULL, alpha=0.05,
-                      method = c("auto","delta","bootstrap"),
-                      n_boot = 500L,
-                      ha=c("two-sided","greater","less"),
-                         test_assumptions  = FALSE,
-                         alpha_assumptions = 0.05) {
-    ha     <- match.arg(ha)
-    method <- match.arg(method)
-    # Resolve "auto" HERE rather than leaving it to fall through. OPEN-12
-    # records nine measures that declare "auto" and never resolve it, leaving
-    # .se = NA and .method as the literal string "auto"; there is no reason to
-    # add three more. delta is the recommended default: it is analytic, and
-    # bootstrap costs n_boot refits of an O(n^2) estimator.
-    if (identical(method, "auto")) method <- "delta"
-    inp <- .parse_survival(time=time, status=status, risk=risk, data=data)
-    st  <- .auc_delong_stats(inp)
-
-    AUC  <- st$AUC;  r_rb <- st$r_rb
-    se   <- st$se / 2      # st$se is on the r_rb scale; AUC scale is half
-    z_se <- st$z_se
-
-    # [0.31.24] Bootstrap branch. corr_auc keeps its analytic SE on the
-    # rank-biserial scale (se_rb) with z_se derived from it, so the bootstrap
-    # override has to replace BOTH -- setting se alone would leave z_se
-    # analytic and the two mutually inconsistent, which is the OPEN-13 defect
-    # in a new place.
-    boot_ci <- NULL;  n_boot_valid <- NA_integer_
-    if (identical(method, "bootstrap")) {
-        bt <- .bootstrap_survival(inp, .auc_delong_stats, "AUC",
-                                  n_boot = n_boot, alpha = alpha)
-        se           <- bt$SE
-        boot_ci      <- c(bt$ci_lower, bt$ci_upper)
-        n_boot_valid <- as.integer(bt$n_boot_valid)
-        z_se <- if (isTRUE(is.finite(se)) && se > 0 && AUC > 0 && AUC < 1)
-                    se / (2*AUC*(1-AUC)) else NA_real_
-    }
-
-    ci_lower <- NA_real_;  ci_upper <- NA_real_;  p_value <- NA_real_
-    if (!is.na(r_rb) && !is.na(z_se) && z_se > 0) {
-        za2      <- qnorm(1 - alpha/2)
-            # [0.31.23] OPEN-13 labelling defect. The interval was built on
-            # atanh(2*theta-1) while .z_transform declared "logit", so anything
-            # re-deriving from .z_se applied the wrong Jacobian -- Stage 0's
-            # delta identity reported exactly 0.5 for all three survival
-            # measures.
-            #
-            # No new transform vocabulary is needed, because
-            #     atanh(2*theta-1) == 0.5 * logit(theta)     exactly
-            # and the two scales give IDENTICAL intervals after
-            # back-transformation, since plogis(2x) == (tanh(x)+1)/2. So the
-            # honest fix is to say "logit" and mean it: z_se on the logit
-            # scale (twice the atanh-of-2theta-1 value) and the interval built
-            # with qlogis/plogis. Endpoints are unchanged to machine precision
-            # -- verified at theta = 0.28/0.45/0.5627/0.71 -- and the p-value
-            # is unchanged too, since qlogis(theta) and z_se both double.
-            z_se     <- 2 * z_se                     # atanh(2A-1) -> logit(A)
-        z_r      <- stats::qlogis(AUC)
-        ci_lower <- stats::plogis(z_r - za2*z_se)
-        ci_upper <- stats::plogis(z_r + za2*z_se)
-        p_value  <- switch(ha,
-            "two-sided" = 2*pnorm(-abs(z_r)/z_se),
-            "greater"   = pnorm(z_r/z_se, lower.tail=FALSE),
-            "less"      = pnorm(z_r/z_se))
-    }
-
-    fit <- new_corr_fit(
-        .estimate=AUC, .measure="auc_delong", .estimand="AUC",
-        .method=if (identical(method,"bootstrap")) "bootstrap" else "DeLong",
-        .n_boot=if (identical(method,"bootstrap")) as.integer(n_boot) else NA_integer_,
-        .n_boot_valid=n_boot_valid, .n=inp$n, .n_eff=as.numeric(inp$n), .alpha=alpha,
-        # .se reads the LOCAL variable, not st$se, so the bootstrap override
-        # reaches it. Reading st$se here meant a bootstrap fit reported the
-        # analytic SE alongside a bootstrap z_se -- mutually inconsistent, and
-        # it showed up as a delta-identity ratio of 0.973 instead of 1.
-        .se=se,
-        .z_se=z_se,
-        .z_transform  = "logit", .p_value=p_value,
-        .ci_lower=ci_lower, .ci_upper=ci_upper,
-        .h1_A=st$h1_A, .h1_B=st$h1_B, .h1_C=NULL,
-        .data_hash=inp$data_hash)
-    fit$.r_rb  <- r_rb;  fit$.n_ev <- inp$n_ev
-    fit$.n1    <- st$n1;  fit$.n0 <- st$n0
-    .post_process_fit(fit,
-                           test_assumptions_arg = test_assumptions,
-                           raw_data   = NULL,
-                           alpha_asm  = alpha_assumptions)
-}
-
-
 ## == #4  Harrell's C ===========================================================
 
-#' Compute Harrell's C and DeLong-style SE
+#' Compute Harrell's C, its SE and the per-subject influence values
 #'
 #' @param inp Output of .parse_survival()
-#' @return Named list: C, n_conc, n_pairs, V1 (event subjects), V0 (all), se, h1_A, h1_B
+#' @return Named list: C, n_conc, n_pairs, se, h1_A (influence, sums to 0)
 #' @noRd
 .harrell_stats <- function(inp) {
     time <- inp$time;  status <- inp$status;  risk <- inp$risk
-    n    <- inp$n;  ev_idx <- inp$event_idx;  n_ev <- inp$n_ev
-    eps  <- .Machine$double.eps
+    n    <- inp$n;  ev_idx <- inp$event_idx
 
     n_conc <- 0;  n_pairs <- 0
-    V1 <- numeric(n_ev)
-    V0 <- numeric(n)
 
     # [0.31.22] OPEN-13 Defect A. abar/bbar accumulate each subject's
     # concordant and usable pair counts in BOTH roles -- as the earlier
@@ -368,9 +223,9 @@ corr_auc <- function(time, status, risk, data=NULL, alpha=0.05,
 
     for (ii in seq_along(ev_idx)) {
         i     <- ev_idx[ii]
-        j_set <- which(time > time[i])
+        j_set <- .outlives(time, status, i)
         nj    <- length(j_set)
-        if (nj == 0L) { V1[ii] <- NA_real_; next }
+        if (nj == 0L) next
         w_ij    <- (risk[i] > risk[j_set]) + 0.5*(risk[i] == risk[j_set])
         conc_ij <- sum(w_ij)
         n_conc  <- n_conc + conc_ij
@@ -379,21 +234,11 @@ corr_auc <- function(time, status, risk, data=NULL, alpha=0.05,
         abar[j_set] <- abar[j_set] + w_ij      # each j as later member
         bbar[j_set] <- bbar[j_set] + 1
         n_pairs <- n_pairs + nj
-        V1[ii]  <- conc_ij / nj
-    }
-
-    for (j in seq_len(n)) {
-        i_set <- intersect(ev_idx, which(time < time[j]))
-        if (length(i_set) == 0L) { V0[j] <- NA_real_; next }
-        V0[j] <- sum(risk[i_set] > risk[j]) / length(i_set)
     }
 
     C  <- if (n_pairs > 0) n_conc / n_pairs else NA_real_
     if (is.na(C)) return(list(C=NA_real_, n_conc=n_conc, n_pairs=n_pairs,
-        V1=V1, V0=V0, se=NA_real_, h1_A=NULL, h1_B=NULL))
-
-    h1_A <- V1 - C;  h1_A[is.na(h1_A)] <- 0
-    h1_B <- V0 - C;  h1_B[is.na(h1_B)] <- 0
+        se=NA_real_, h1_A=NULL))
 
     # [0.31.22] OPEN-13 Defect A FIXED. C is a ratio of two U-statistics of
     # degree 2 -- concordant usable pairs over usable pairs -- so the delta
@@ -424,24 +269,13 @@ corr_auc <- function(time, status, risk, data=NULL, alpha=0.05,
     # independent U-statistic implementation using a single per-subject Hajek
     # projection gives 0.0274070, correct to 2.6%.
     #
-    # LEFT AS-IS DELIBERATELY. A first attempt to rebuild the projection from
-    # h1_A and h1_B (combining roles, then Var = var(h1)/n) landed at 0.649x
-    # the truth -- overcorrecting by as much as the original overshot. The
-    # correct one-sample variance for a RATIO of U-statistics under censoring
-    # needs deriving, not reconstructing by analogy from the components that
-    # happen to be lying around. Tracked in OPEN-13; do not patch by pattern.
-    #   se <- sqrt(var(h1_A)/n_ev + var(h1_B)/n)      # <- superseded
     psi  <- (abar - C * bbar) / n_pairs
     se   <- sqrt(sum(psi^2))
 
-    # h1_A / h1_B retained unchanged: .paired_harrell() consumes them for
-    # paired comparisons. NOTE those projections are the same one-sided
-    # objects the SE above no longer uses, so .paired_harrell() plausibly
-    # carries the identical defect. Not changed here -- it needs its own
-    # validation against a paired coverage simulation, and guessing is what
-    # produced the 0.649x overcorrection at 0.31.20.
-    list(C=C, n_conc=n_conc, n_pairs=n_pairs,
-         V1=V1, V0=V0, se=se, h1_A=h1_A, h1_B=h1_B, psi=psi)
+    # [0.32.8] B-129. psi is what .h1_A now stores. Until 0.32.7 .h1_A and .h1_B
+    # held the two-sample projections described above, and the paired SE built
+    # from them ran .77 to 1.48 times the right value.
+    list(C=C, n_conc=n_conc, n_pairs=n_pairs, se=se, h1_A=psi)
 }
 
 
@@ -552,7 +386,7 @@ corr_harrell <- function(time, status, risk, data=NULL, alpha=0.05,
         .se=se, .z_se=z_se,
         .z_transform  = "logit", .p_value=p_value,
         .ci_lower=ci_lower, .ci_upper=ci_upper,
-        .h1_A=st$h1_A, .h1_B=st$h1_B, .h1_C=NULL,
+        .h1_A=st$h1_A, .h1_B=NULL, .h1_C=NULL,
         .data_hash=inp$data_hash)
     fit$.n_pairs <- st$n_pairs;  fit$.n_ev <- inp$n_ev
     .post_process_fit(fit,
@@ -579,29 +413,24 @@ corr_harrell <- function(time, status, risk, data=NULL, alpha=0.05,
     if (is.null(tau)) tau <- as.numeric(quantile(time, 0.75))
 
     Uno_num <- 0;  Uno_den <- 0
-    psi_vec <- numeric(n)   # per-observation influence scores
 
     for (ii in seq_along(ev_idx)) {
         i <- ev_idx[ii]
         if (time[i] > tau) next
         w_i   <- 1 / max(G_vals[i]^2, eps)
-        j_set <- which(time > time[i])
+        j_set <- .outlives(time, status, i)
         nj    <- length(j_set)
         if (nj == 0L) next
-        conc_ij  <- sum(risk[i] > risk[j_set])
+        # [0.32.8] a tied score counts 1/2, as in .harrell_stats(); it counted 0
+        conc_ij  <- sum((risk[i] > risk[j_set]) + 0.5*(risk[i] == risk[j_set]))
         Uno_num  <- Uno_num + w_i * conc_ij
         Uno_den  <- Uno_den + w_i * nj
-        psi_vec[i] <- w_i * conc_ij
     }
 
     C_uno <- if (Uno_den > eps) Uno_num / Uno_den else NA_real_
     if (is.na(C_uno)) return(list(C_uno=NA_real_, tau=tau,
         Uno_num=Uno_num, Uno_den=Uno_den, se=NA_real_, h1_A=NULL))
 
-    # Per-observation influence scores (sandwich SE)
-    # \u03c8_i = (psi_vec[i] - C_uno * w_i * n_j_i) / Uno_den
-    # Simpler: h1_i = (V1_i - C_uno) where V1_i = conc_ij / n_j_i weighted
-    # Uno (2011) eq. 3.3: SE = sqrt(\u03a3_i \u03c8_i\u00b2) / n
     # [0.31.22] OPEN-13 Defect A. Each pair (i,j) contributes w_i*c_ij to the
     # numerator and w_i to the denominator, so BOTH members carry influence.
     # The previous version assigned influence only to the event member i,
@@ -613,10 +442,10 @@ corr_harrell <- function(time, status, risk, data=NULL, alpha=0.05,
         i <- ev_idx[ii]
         if (time[i] > tau) next
         w_i   <- 1 / max(G_vals[i]^2, eps)
-        j_set <- which(time > time[i])
+        j_set <- .outlives(time, status, i)
         nj    <- length(j_set)
         if (nj == 0L) next
-        c_ij      <- as.numeric(risk[i] > risk[j_set])
+        c_ij      <- (risk[i] > risk[j_set]) + 0.5*(risk[i] == risk[j_set])
         conc_ij   <- sum(c_ij)
         abar[i]     <- abar[i]     + w_i * conc_ij   # i as earlier member
         bbar[i]     <- bbar[i]     + w_i * nj
@@ -762,59 +591,63 @@ corr_uno <- function(time, status, risk, data=NULL, tau=NULL, alpha=0.05,
 
 ## == #6  Paired compare functions ==============================================
 
-#' Paired compare for Harrell's C via h\u2081 influence scores
+#' Paired compare for Harrell's C and for Uno's C
 #'
-#' Uses V-vector influence scores stored in .h1_A (events) and .h1_B (all).
-#' SE formula: SE(C\u2081\u2212C\u2082) = \u221a(Var(h1A_diff)/n_ev + Var(h1B_diff)/n).
-#' Requires same subjects (same time/status); risk scores may differ.
+#' [0.32.8] B-129. Both fits store in .h1_A the per-subject influence psi, with
+#' SE(C) = sqrt(sum(psi^2)). The influence of a difference is the difference of
+#' the influences, so
+#'
+#'     SE(C1 - C2) = sqrt(sum((psi1 - psi2)^2))
+#'
+#' with no further division by n. The earlier Uno version divided by n again,
+#' which made its SE sqrt(n) times too small. The earlier Harrell version used
+#' the two-sample formula replaced for single fits in 0.31.22.
+#' Requires the same subjects (same time and status); risk scores may differ.
 #' @noRd
-.paired_harrell <- function(fit1, fit2, alpha, ha) {
-    for (fld in c(".h1_A",".h1_B",".n_ev")) {
-        if (is.null(fit1[[fld]]) || is.null(fit2[[fld]]))
-            stop("paired Harrell's C: ", fld, " missing. Refit.", call.=FALSE)
-    }
-    n    <- fit1$.n;  n_ev <- fit1$.n_ev
-    if (n != fit2$.n || n_ev != fit2$.n_ev)
-        stop("paired Harrell's C: n or n_ev mismatch.", call.=FALSE)
+.paired_concordance <- function(fit1, fit2, alpha, ha) {
+    lbl <- if (identical(fit1$.measure, "uno_c")) "Uno's C" else "Harrell's C"
+    if (is.null(fit1$.h1_A) || is.null(fit2$.h1_A))
+        stop("paired ", lbl, ": .h1_A missing. Refit.", call.=FALSE)
+    if (fit1$.n != fit2$.n || fit1$.n_ev != fit2$.n_ev)
+        stop("paired ", lbl, ": n or number of events differs between fits.",
+             call.=FALSE)
+    if (!is.null(fit1$.h1_B) || !is.null(fit2$.h1_B))
+        stop("paired ", lbl, ": fit made by corrInfer 0.32.7 or earlier. Refit.",
+             call.=FALSE)
+    if (!isTRUE(all.equal(fit1$.tau, fit2$.tau)))
+        stop("paired Uno's C: the fits use different truncation times (tau = ",
+             signif(fit1$.tau, 4), " and ", signif(fit2$.tau, 4),
+             "), so they estimate different quantities. Refit with one tau.",
+             call.=FALSE)
 
-    h1A_diff <- fit1$.h1_A - fit2$.h1_A
-    h1B_diff <- fit1$.h1_B - fit2$.h1_B
-    est      <- fit1$.estimate - fit2$.estimate
-    SE       <- sqrt(var(h1A_diff, na.rm=TRUE)/n_ev + var(h1B_diff, na.rm=TRUE)/n)
-    za2      <- qnorm(1 - alpha/2)
-    p        <- switch(ha,
-        "two-sided" = 2*pnorm(-abs(est)/SE),
-        "greater"   = pnorm(est/SE, lower.tail=FALSE),
-        "less"      = pnorm(est/SE))
-    lo <- est - za2*SE;  hi <- est + za2*SE
-
-    list(estimate=est, se=SE, z_se=NA_real_, p_value=p,
-         ci_lower=lo, ci_upper=hi, corr12=NA_real_,
-         method="harrell_DeLong_paired")
+    .paired_influence(fit1, fit2, alpha, ha,
+        if (identical(fit1$.measure, "uno_c")) "uno_influence_paired"
+        else "harrell_influence_paired")
 }
 
 
-#' Paired compare for Uno's C via sandwich influence scores
+#' Difference of two estimates on the same subjects, from influence values
 #'
-#' Uses \u03c8-scores stored in .h1_A. SE = \u221a(\u03a3(\u03c8_i1\u2212\u03c8_i2)\u00b2 / n).
+#' Both fits store in .h1_A values psi with SE = sqrt(sum(psi^2)). Serves
+#' Harrell's C, Uno's C and Hand-Till M. df = Inf gives the normal cutoff.
 #' @noRd
-.paired_uno <- function(fit1, fit2, alpha, ha) {
-    if (is.null(fit1$.h1_A) || is.null(fit2$.h1_A))
-        stop("paired Uno's C: .h1_A missing.", call.=FALSE)
-    n <- fit1$.n;  if (n != fit2$.n) stop("paired Uno's C: n mismatch.", call.=FALSE)
-    h1_diff <- fit1$.h1_A - fit2$.h1_A
-    est     <- fit1$.estimate - fit2$.estimate
-    SE      <- sqrt(sum(h1_diff^2) / n)
-    za2     <- qnorm(1 - alpha/2)
-    p       <- switch(ha,
-        "two-sided" = 2*pnorm(-abs(est)/SE),
-        "greater"   = pnorm(est/SE, lower.tail=FALSE),
-        "less"      = pnorm(est/SE))
-    lo <- est - za2*SE;  hi <- est + za2*SE
+.paired_influence <- function(fit1, fit2, alpha, ha, method, df=Inf) {
+    psi1 <- fit1$.h1_A;  psi2 <- fit2$.h1_A
+    est  <- fit1$.estimate - fit2$.estimate
+    SE   <- sqrt(sum((psi1 - psi2)^2))
+    z_se <- if (!is.na(SE) && SE > 0 && abs(est) < 1) SE / (1 - est^2) else NA_real_
+    za2  <- qt(1 - alpha/2, df)
+    p    <- switch(ha,
+        "two-sided" = 2*pt(-abs(est)/SE, df),
+        "greater"   = pt(est/SE, df, lower.tail=FALSE),
+        "less"      = pt(est/SE, df))
+    if (!is.na(z_se)) {
+        lo <- tanh(atanh(est) - za2*z_se);  hi <- tanh(atanh(est) + za2*z_se)
+    } else { lo <- est - za2*SE;  hi <- est + za2*SE }
 
-    list(estimate=est, se=SE, z_se=NA_real_, p_value=p,
-         ci_lower=lo, ci_upper=hi, corr12=NA_real_,
-         method="uno_sandwich_paired")
+    list(estimate=est, se=SE, z_se=z_se, p_value=p, ci_lower=lo, ci_upper=hi,
+         corr12=sum(psi1*psi2) / sqrt(sum(psi1^2) * sum(psi2^2)),
+         method=method, df=df)
 }
 
 
@@ -824,9 +657,8 @@ corr_uno <- function(time, status, risk, data=NULL, tau=NULL, alpha=0.05,
 # cumulative copies, and every one was clobbered by 08_corrInfer_compare.R,
 # which loads last under alphabetical sourcing. Replaced by additive
 # registration: order-independent, and resolved by name at call time.
-.register_paired_hawkins("harrell_c", ".paired_harrell")
-.register_paired_hawkins("uno_c", ".paired_uno")
-.register_paired_hawkins("auc_delong", ".paired_rank_biserial")
+.register_paired_hawkins("harrell_c", ".paired_concordance")
+.register_paired_hawkins("uno_c", ".paired_concordance")
 
 
 
@@ -843,12 +675,25 @@ corr_uno <- function(time, status, risk, data=NULL, tau=NULL, alpha=0.05,
         if (!isTRUE(m %in% c("auc_delong","harrell_c","uno_c")))
             return(.print_corr_fit_pre_surv(x, digits=digits, ...))
 
+        ht  <- identical(x$.estimand, "Hand-Till M")
         lbl <- switch(m,
-            "auc_delong" = "AUC  \u00b7  DeLong SE",
+            "auc_delong" = paste0(
+                if (ht) sprintf("Hand-Till M, %s score%s", x$.score_type,
+                                if (x$.score_type == "class") "s" else "") else "AUC",
+                "  \u00b7  ", if (identical(x$.method, "bootstrap")) "bootstrap"
+                else if (ht) "DeLong-type" else "DeLong", " SE"),
             "harrell_c"  = "Harrell's C  \u00b7  DeLong concordance SE",
             "uno_c"      = "Uno's C (IPCW)  \u00b7  sandwich SE")
         cat(sprintf("Correlation fit: %s\n", lbl))
-        cat(sprintf("  n = %d  (n_events = %d)\n\n", x$.n, x$.n_ev %||% NA))
+        if (ht)
+            cat(sprintf("  n = %d  (%s)\n\n", x$.n,
+                        paste(x$.n_class, names(x$.n_class), collapse = ", ")))
+        else if (m == "auc_delong")
+            cat(sprintf("  n = %d  (%d %s, %d %s)\n\n", x$.n,
+                        x$.n1, x$.positive %||% "cases",
+                        x$.n0, x$.negative %||% "controls"))
+        else
+            cat(sprintf("  n = %d  (n_events = %d)\n\n", x$.n, x$.n_ev %||% NA))
         cat(sprintf("  Estimate : %.*f\n", digits, x$.estimate))
         if (isTRUE(m == "uno_c") && !is.na(x$.tau %||% NA_real_))
             cat(sprintf("  tau      : %.4f  (truncation time)\n", x$.tau))
@@ -858,9 +703,17 @@ corr_uno <- function(time, status, risk, data=NULL, tau=NULL, alpha=0.05,
                         digits, x$.ci_lower, digits, x$.ci_upper))
         if (!is.na(x$.se %||% NA_real_))
             cat(sprintf("  SE       : %.*f\n", digits, x$.se))
+        if (!is.null(x$.t_df))
+            cat(sprintf("  t cutoff : df = %.1f\n", x$.t_df))
         if (!is.na(x$.p_value))
-            cat(sprintf("  p-value  : %s  (H\u2080: C = 0.5)\n",
-                        formatC(x$.p_value, format="g", digits=digits+1L)))
+            cat(sprintf("  p-value  : %s  (H\u2080: %s = 0.5)\n",
+                        formatC(x$.p_value, format="g", digits=digits+1L),
+                        if (ht) "M" else if (m == "auc_delong") "AUC" else "C"))
+        if (ht) {
+            cat("\n  Pairwise AUC\n")
+            cat(sprintf("    %s vs %s : %.*f\n", x$.pairwise$class_1,
+                        x$.pairwise$class_2, digits, x$.pairwise$AUC), sep = "")
+        }
         invisible(x)
     }
 }
@@ -939,7 +792,12 @@ tidy.corr_fit <- function(x, ...,
     }
     if (isTRUE(x$.measure %in% c("auc_delong","harrell_c","uno_c"))) {
         base$n_ev <- x$.n_ev %||% NA_integer_
-        if (isTRUE(x$.measure == "auc_delong")) base$r_rb <- x$.r_rb %||% NA_real_
+        if (isTRUE(x$.measure == "auc_delong")) {
+            base$n1 <- x$.n1 %||% NA_integer_;  base$n0 <- x$.n0 %||% NA_integer_
+            base$r_rb <- x$.r_rb %||% NA_real_
+            base$score_type <- x$.score_type %||% NA_character_
+            base$t_df <- x$.t_df %||% NA_real_
+        }
         if (isTRUE(x$.measure == "harrell_c"))  base$n_pairs <- x$.n_pairs %||% NA_integer_
         if (isTRUE(x$.measure == "uno_c"))      base$tau <- x$.tau %||% NA_real_
     }
@@ -951,7 +809,7 @@ tidy.corr_fit <- function(x, ...,
 
 #' Package-level corr() entry point (extended through session 2.19)
 #'
-#' Note: survival measures (auc_delong, harrell_c, uno_c) require 3 inputs:
+#' Note: survival measures (harrell_c, uno_c) require 3 inputs:
 #' corr(list(time, status, risk), measure="harrell_c")
 #'
 #' @export

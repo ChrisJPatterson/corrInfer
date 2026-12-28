@@ -282,3 +282,425 @@ s0_assert("REG-OPEN25-MCC-HAWKINS", "mcc", "power", "tab_mcc_open25",
   "OPEN-25: same table, Hawkins V (74% larger) must give a DIFFERENT power",
   quote(power(corr(conf_mat = fx("tab_mcc_open25"), measure = "mcc", method = "Hawkins"),
               n = 200, r0 = 0, r1 = 0.3)$power))
+
+# ── 0.32.2 / 0.32.3 regression guards ─────────────────────────────────────────
+# B-106: ties scored 0 instead of 1/2 until 0.32.3. xy_bin is untied, so nothing
+# here could see it. Reference is base R's Mann-Whitney U.
+tr_fixture("xy_bin_tied", list(x = rep(0:1, c(25, 20)),
+                               y = rep(c(1:5, 1:5), c(9, 7, 5, 3, 1, 3, 4, 5, 5, 3))))
+.u_tied <- unname(suppressWarnings(stats::wilcox.test(
+  fx("xy_bin_tied")$y[fx("xy_bin_tied")$x == 1],
+  fx("xy_bin_tied")$y[fx("xy_bin_tied")$x == 0])$statistic)) / (25 * 20)
+
+s0_assert("IND-RANKBIS-TIED", "rank_biserial", "estimate", "xy_bin_tied",
+  2 * .u_tied - 1, 1e-12, "independent",
+  "2U/(n1 n0) - 1 with half credit for ties; stats::wilcox.test",
+  quote(corr(list(fx("xy_bin_tied")$x, fx("xy_bin_tied")$y),
+             measure = "rank_biserial")$.estimate))
+
+s0_assert("IND-AUC-TIED", "auc_delong", "estimate", "xy_bin_tied",
+  .u_tied, 1e-12, "independent",
+  "U/(n1 n0) with half credit for ties; stats::wilcox.test",
+  quote(corr_auc(fx("xy_bin_tied")$y, fx("xy_bin_tied")$x)$.estimate))
+
+# B-108: on equal uniform margins tau_b, tau_c and D plan identically, and the
+# hybrid closed form is short enough to restate here.
+.plan55 <- local({
+  v0 <- 4/9 * ((1 - 1/25) / (1 - 1/5))^2; v1 <- v0 * (1 - 0.3^2); z <- qnorm(.975)
+  n <- 4; while (pnorm((.3 - z*sqrt(v0/n))/sqrt(v1/n)) +
+                 pnorm((-.3 - z*sqrt(v0/n))/sqrt(v1/n)) < .8) n <- n + 1; n })
+for (.m in c("tau_b", "tau_c", "somers_d"))
+  s0_assert(paste0("REG-B108-SIZE-", toupper(.m)), .m, "size", "xy_ord",
+    .plan55, 1e-9, "independent",
+    "B-108 hybrid planning variance, uniform 5-point margins, r1 = .3, 80%",
+    bquote(size(corr(list(fx("xy_ord")$x, fx("xy_ord")$y), measure = .(.m)),
+                r1 = 0.3, margins = rep(0.2, 5))$n))
+
+# ── 0.32.4 wrong estimates and SEs (B-113 to B-120) ───────────────────────────
+# Every reference below comes from outside the package: a printed table, a
+# closed form restated here, or a numerical answer that needs no package code.
+
+# B-114. Cohen (1960) Table 2 counts. SE = the Fleiss, Cohen & Everitt (1969)
+# large-sample formula, restated here from the table alone.
+tr_fixture("tab_cohen60", matrix(c(88,14,18, 10,40,10, 2,6,12), 3, 3, byrow = TRUE))
+.fce_se <- function(tab, W) {
+  N <- sum(tab); P <- tab/N; r <- rowSums(P); c <- colSums(P)
+  pe <- sum(W*outer(r, c)); k <- (sum(W*P) - pe)/(1 - pe)
+  B <- W - outer(as.numeric(W %*% c), as.numeric(t(W) %*% r), "+")*(1 - k)
+  sqrt((sum(P*B^2) - (k - pe*(1 - k))^2)/(N*(1 - pe)^2)) }
+for (.m in c("delta", "Fleiss")) {
+  s0_assert(paste0("PUB-KAPPA-SE-", toupper(.m)), "kappa", "se", "tab_cohen60",
+    .fce_se(fx("tab_cohen60"), diag(3)), 1e-10, "published",
+    "Fleiss, Cohen & Everitt 1969 large-sample SE on Cohen 1960 Table 2",
+    bquote(corr_kappa(tab = fx("tab_cohen60"), method = .(.m))$.se))
+  s0_assert(paste0("PUB-KAPPA-QUAD-SE-", toupper(.m)), "kappa", "se", "tab_cohen60",
+    .fce_se(fx("tab_cohen60"), 1 - outer(1:3, 1:3, "-")^2/4), 1e-10, "published",
+    "Fleiss, Cohen & Everitt 1969 large-sample SE, quadratic weights",
+    bquote(corr_kappa(tab = fx("tab_cohen60"), estimand = "quadratic",
+                      method = .(.m))$.se))
+}
+
+# B-115. Shrout & Fleiss (1979) Table 2 ratings, eq. (7).
+tr_fixture("mat_sf79", matrix(c(9,2,5,8, 6,1,3,2, 8,4,6,8, 7,1,2,6, 10,5,6,9, 6,2,4,7),
+                              6, 4, byrow = TRUE))
+.sf7 <- local({
+  Y <- fx("mat_sf79"); n <- 6; k <- 4; m <- mean(Y)
+  B <- k*sum((rowMeans(Y) - m)^2)/(n - 1); J <- n*sum((colMeans(Y) - m)^2)/(k - 1)
+  E <- (sum((Y - m)^2) - (n - 1)*B - (k - 1)*J)/((n - 1)*(k - 1))
+  r <- (B - E)/(B + (k - 1)*E + k*(J - E)/n); a <- k*r*J/E
+  b <- n*(1 + (k - 1)*r) - k*r
+  v <- (k - 1)*(n - 1)*(a + b)^2/((n - 1)*a^2 + b^2); D <- k*J + (k*n - k - n)*E
+  F1 <- qf(.975, n - 1, v); F2 <- qf(.975, v, n - 1)
+  c(n*(B - F1*E)/(F1*D + n*B), n*(F2*B - E)/(D + n*F2*B)) })
+for (.i in 1:2)
+  s0_assert(paste0("PUB-ICC21-CI-", c("LO", "HI")[.i]), "icc", c("ci_lower", "ci_upper")[.i],
+    "mat_sf79", .sf7[.i], 1e-9, "published",
+    "Shrout & Fleiss 1979 eq. (7) on their Table 2 ratings",
+    bquote(corr_icc(fx("mat_sf79"), model = "2way", type = "agreement",
+                    unit = "single")[[.(c(".ci_lower", ".ci_upper")[.i])]]))
+
+# B-120. The 2x2 tetrachoric table is saturated, so the fitted rho must return
+# the observed cell. Reference: independent quadrature of the bivariate normal.
+tr_fixture("tab_tetra_nearequal", matrix(c(135,36, 36,93), 2, 2, byrow = TRUE))
+.tet <- local({ h <- qnorm(171/300)
+  uniroot(function(r) integrate(function(x) pnorm((h - r*x)/sqrt(1 - r^2))*dnorm(x),
+                                -Inf, h, rel.tol = 1e-11)$value - 135/300,
+          c(0, .99), tol = 1e-12)$root })
+s0_assert("IND-TETRA-NEAREQUAL", "tetrachoric", "estimate", "tab_tetra_nearequal",
+  .tet, 1e-6, "independent",
+  "root of Phi2(h,k;rho) = a/n by separate quadrature; 0.32.3 returned about -1",
+  quote(corr_tetrachoric(tab = fx("tab_tetra_nearequal"))$.estimate))
+s0_assert("IND-TETRA-INDEP-SE", "tetrachoric", "se", "tab_2x2_a",
+  pi/(2*sqrt(200)), 1e-6, "independent",
+  "median split, independence: SE(rho) = (pi/2)/sqrt(n)",
+  quote(corr_tetrachoric(tab = matrix(50, 2, 2))$.se))
+
+# B-117/B-118. Jackknife-free closed forms on fixed data.
+s0_assert("IND-CCC-SE", "ccc", "z_se", "xy_cont",
+  local({ x <- fx("xy_cont")$x; y <- fx("xy_cont")$y; n <- length(x); r <- cor(x, y)
+          u2 <- (mean(x) - mean(y))^2/(sd(x)*sd(y))
+          p <- 2*cov(x, y)/(var(x) + var(y) + (mean(x) - mean(y))^2)
+          sqrt(((1 - r^2)*p^2/((1 - p^2)*r^2) + 2*p^3*(1 - p)*u2/(r*(1 - p^2)^2) -
+                p^4*u2^2/(2*r^2*(1 - p^2)^2))/(n - 2)) }),
+  1e-10, "independent", "Lin 1989 variance with the last two coefficients 2 and 1/2",
+  quote(corr_ccc(fx("xy_cont")$x, fx("xy_cont")$y)$.z_se))
+.bis_if <- local({ x <- fx("xy_bin")$x; y <- fx("xy_bin")$y; n <- length(x)
+  x <- as.integer(x == max(x)); p <- mean(x)
+  zx <- (x - p)/sqrt(p*(1 - p)); zy <- (y - mean(y))/sqrt(mean((y - mean(y))^2))
+  r <- mean(zx*zy); i <- zx*zy - r*(zx^2 + zy^2)/2
+  g <- function(p) sqrt(p*(1 - p))/dnorm(qnorm(p))
+  gp <- (g(p + 1e-6) - g(p - 1e-6))/2e-6; j <- g(p)*i + r*gp*(x - p)
+  c(sqrt(mean(i^2)/(n - 3)), sqrt(mean(j^2)/(n - 3))) })
+s0_assert("IND-PBIS-SE", "point_biserial", "se", "xy_bin", .bis_if[1], 1e-10, "independent",
+  "influence function of Pearson r with a 0/1 variable",
+  quote(corr_point_biserial(fx("xy_bin")$x, fx("xy_bin")$y)$.se))
+s0_assert("IND-BIS-SE", "biserial", "se", "xy_bin", .bis_if[2], 1e-8, "independent",
+  "influence function of r_pb g(p), g' by finite difference",
+  quote(corr_biserial(fx("xy_bin")$x, fx("xy_bin")$y)$.se))
+
+# B-119. Numerical gradient of lambda(Y|X) through the multinomial variance.
+s0_assert("IND-LAMBDA-SE", "gk_lambda", "se", "tab_cohen60",
+  local({ L <- function(q) { M <- matrix(q, 3, byrow = TRUE); s <- max(colSums(M))
+                             (sum(apply(M, 1, max)) - s)/(1 - s) }
+          p <- c(t(fx("tab_cohen60")))/200
+          g <- vapply(1:9, function(i) { e <- replace(numeric(9), i, 1e-7)
+                                         (L(p + e) - L(p - e))/2e-7 }, 0)
+          sqrt((sum(p*g^2) - sum(p*g)^2)/200) }),
+  1e-7, "independent", "finite-difference gradient, multinomial delta method",
+  quote(corr_gk_lambda(tab = fx("tab_cohen60"), method = "delta", direction = "row")$.se))
+
+# B-113. Null variance of tau_b by listing all 5,040 orderings at n = 7.
+tr_fixture("xy_ties7", list(x = c(1,1,2,2,2,3,4), y = c(1,2,2,3,3,3,5)))
+s0_assert("IND-TAUB-NULLVAR", "tau_b", "null_variance", "xy_ties7",
+  local({ pm <- function(v) if (length(v) == 1) matrix(v, 1) else
+            do.call(rbind, lapply(seq_along(v), function(i) cbind(v[i], pm(v[-i]))))
+          x <- fx("xy_ties7")$x; y <- fx("xy_ties7")$y; ij <- which(upper.tri(diag(7)), TRUE)
+          sx <- sign(x[ij[,1]] - x[ij[,2]]); d <- sum(sx^2)*sum(sign(y[ij[,1]] - y[ij[,2]])^2)
+          mean(apply(pm(1:7), 1, function(p) { yy <- y[p]
+            sum(sx*sign(yy[ij[,1]] - yy[ij[,2]])) })^2)/d }),
+  1e-12, "independent", "full enumeration of the permutation distribution, n = 7",
+  quote(corrInfer:::.var_taub_null(fx("xy_ties7")$x, fx("xy_ties7")$y)))
+
+# ── 0.32.5 paired compare() and three gradients (B-121 to B-124) ──────────────
+# Numerical multinomial SE of any function of a table: no package gradient used.
+.num_se <- function(tab, f) { r <- nrow(tab); C <- ncol(tab); N <- sum(tab)
+  p <- c(t(tab))/N; g <- function(q) f(matrix(q/sum(q), r, byrow = TRUE))
+  d <- vapply(seq_along(p), function(i) { e <- replace(0*p, i, 1e-6)
+              (g(p + e) - g(p - e))/2e-6 }, 0)
+  sqrt((sum(p*d^2) - sum(p*d)^2)/N) }
+tr_fixture("tab_2x4_skew", matrix(c(60, 5, 10, 25, 4, 30, 8, 78), 2, 4, byrow = TRUE))
+.V   <- function(M) { E <- outer(rowSums(M), colSums(M))
+                      sqrt(sum((M - E)^2/E)/(min(dim(M)) - 1)) }
+.tXY <- function(M) { M <- t(M); q <- sum(colSums(M)^2)
+                      (sum(rowSums(M^2)/rowSums(M)) - q)/(1 - q) }
+.lS  <- function(M) { a <- max(colSums(M)); b <- max(rowSums(M))
+                      (sum(apply(M, 1, max)) + sum(apply(M, 2, max)) - a - b)/(2 - a - b) }
+s0_assert("IND-V-SE", "cramers_v", "se", "tab_2x4_skew",
+  .num_se(fx("tab_2x4_skew"), .V), 1e-6, "independent",
+  "finite-difference gradient, multinomial delta method",
+  quote(corr_cramers_v(tab = fx("tab_2x4_skew"), method = "delta")$.se))
+s0_assert("IND-GKTAU-COL-SE", "gk_tau", "se", "tab_2x4_skew",
+  .num_se(fx("tab_2x4_skew"), .tXY), 1e-6, "independent",
+  "finite-difference gradient, multinomial delta method, direction = col",
+  quote(corr_gk_tau(tab = fx("tab_2x4_skew"), direction = "col", method = "delta")$.se))
+s0_assert("IND-LAMBDA-SYM-SE", "gk_lambda", "se", "tab_2x4_skew",
+  .num_se(fx("tab_2x4_skew"), .lS), 1e-6, "independent",
+  "finite-difference gradient, multinomial delta method, direction = sym",
+  quote(corr_gk_lambda(tab = fx("tab_2x4_skew"), direction = "sym", method = "delta")$.se))
+
+# B-121. Two predictors rated on the same subjects. The SE of the difference has
+# a second route that never looks at a gradient: leave out one subject at a time
+# and take the jackknife SE of the difference itself. The two agree as n grows;
+# here the tolerance is 3%, against an error of 74-96% before 0.32.5.
+tr_fixture("df_paired3", local({
+  k <- 1:600; a <- (k %% 3) + 1
+  b <- ifelse(k %% 5 == 0, (a %% 3) + 1, a); c <- ifelse(k %% 7 < 2, (a %% 3) + 1, a)
+  data.frame(a = a, b = b, c = ifelse(k %% 10 == 0, b, c)) }))
+.jk_diff <- function(d, f) { n <- nrow(d); T3 <- function(x, y) table(factor(x, 1:3), factor(y, 1:3))
+  B <- T3(d$a, d$b); C <- T3(d$a, d$c); g <- function(M) f(unclass(M)/sum(M))
+  j <- vapply(seq_len(n), function(i) { b <- B; c <- C
+    b[d$a[i], d$b[i]] <- b[d$a[i], d$b[i]] - 1; c[d$a[i], d$c[i]] <- c[d$a[i], d$c[i]] - 1
+    g(b) - g(c) }, 0)
+  sqrt((n - 1)^2/n*var(j)) }
+.kap <- function(M) { e <- sum(rowSums(M)*colSums(M)); (sum(diag(M)) - e)/(1 - e) }
+.mcc <- function(M) { r <- rowSums(M); c <- colSums(M)
+  (sum(diag(M)) - sum(r*c))/sqrt((1 - sum(r^2))*(1 - sum(c^2))) }
+.pd <- function(e) bquote({ d <- fx("df_paired3")
+  compare(.(e[[1]]), .(e[[2]]), design = "paired")$.se })
+s0_assert("IND-PAIRED-MCC-SE", "mcc", "paired_se_ratio", "df_paired3", 1, 0.03, "independent",
+  "compare() SE over the jackknife SE of the difference, default methods",
+  bquote(.(.pd(list(quote(corr_mcc(data = d, truth = "a", pred = "b")),
+                    quote(corr_mcc(data = d, truth = "a", pred = "c"))))) /
+         .(.jk_diff(fx("df_paired3"), .mcc))))
+s0_assert("IND-PAIRED-KAPPA-SE", "kappa", "paired_se_ratio", "df_paired3", 1, 0.03, "independent",
+  "compare() SE over the jackknife SE of the difference, default methods",
+  bquote(.(.pd(list(quote(corr_kappa(data = d, rater1 = "a", rater2 = "b")),
+                    quote(corr_kappa(data = d, rater1 = "a", rater2 = "c"))))) /
+         .(.jk_diff(fx("df_paired3"), .kap))))
+s0_assert("IND-PAIRED-V-SE", "cramers_v", "paired_se_ratio", "df_paired3", 1, 0.03, "independent",
+  "compare() SE over the jackknife SE of the difference, default methods",
+  bquote(.(.pd(list(quote(corr_cramers_v(data = d, row_var = "a", col_var = "b")),
+                    quote(corr_cramers_v(data = d, row_var = "a", col_var = "c"))))) /
+         .(.jk_diff(fx("df_paired3"), .V))))
+
+# ── 0.32.6 test of tau_b = 0 (B-112) ──────────────────────────────────────────
+# Two fixtures, one for each test being the binding one. "x_shape": tau_b = .04
+# by cancellation, so the independence SE is too small. "lopsided": 85/15 split,
+# where the Hawkins SE is too small.
+tr_fixture("xy_xshape", { k <- 1:60
+  list(x = (k %% 5) + 1, y = ifelse(k %% 3 == 0, 5 - (k %% 5), (k %% 5) + 1)) })
+tr_fixture("xy_lopsided", list(x = rep(0:1, c(17, 3)),
+  y = c(1,2,3,4,5,1,2,3,4,5,1,2,3,4,1,2,3, 4,5,4)))
+.hawk <- function(x, y) { n <- length(x)
+  sx <- sign(outer(x, x, "-")); sy <- sign(outer(y, y, "-"))
+  a <- rowSums(sx*sy)/(n - 1); u <- rowSums(sx^2)/(n - 1); v <- rowSums(sy^2)/(n - 1)
+  t <- mean(a)/sqrt(mean(u)*mean(v))
+  i <- a/sqrt(mean(u)*mean(v)) - t/2*(u/mean(u) + v/mean(v))
+  2*pt(-abs(t/sqrt(4/n*var(i))), n - 2) }
+.kind <- function(x, y) suppressWarnings(stats::cor.test(x, y, method = "kendall",
+                                          exact = FALSE, continuity = FALSE)$p.value)
+for (.f in c("xy_xshape", "xy_lopsided")) {
+  .x <- fx(.f)$x; .y <- fx(.f)$y; .u <- toupper(sub("xy_", "", .f))
+  .call <- function(nt) bquote(corr_tau_b(fx(.(.f))$x, fx(.(.f))$y,
+                                          null_test = .(nt))$.p_value)
+  s0_assert(paste0("IND-TAUB-INDEP-", .u), "tau_b", "p_value", .f, .kind(.x, .y),
+    1e-9, "independent", "stats::cor.test(kendall, exact = FALSE), ties included",
+    .call("independence"))
+  s0_assert(paste0("IND-TAUB-HAWKINS-", .u), "tau_b", "p_value", .f, .hawk(.x, .y),
+    1e-9, "independent", "Hawkins SE restated from sign matrices, t(n-2)",
+    .call("Hawkins"))
+  s0_assert(paste0("IND-TAUB-ZERO-", .u), "tau_b", "p_value", .f,
+    max(.kind(.x, .y), .hawk(.x, .y)), 1e-9, "independent",
+    "default test: the larger of the two p-values above",
+    bquote(corr_tau_b(fx(.(.f))$x, fx(.(.f))$y)$.p_value))
+}
+
+# ── 0.32.7 corr_auc(score, label) (B-103, B-128, OPEN-22) ─────────────────────
+# References are written from pair counts, with no ranks and no package code.
+tr_fixture("auc_pair", { k <- 1:60; y <- as.integer(k %% 3 == 0)
+  list(y = y, s1 = (k * 7) %% 11 + 4 * y, s2 = (k * 5) %% 13 + 2 * y) })
+.auc_ref <- function(s, y) {
+  P <- outer(s[y == 1], s[y == 0], function(a, b) (a > b) + 0.5 * (a == b))
+  list(A = mean(P), v1 = rowMeans(P), v0 = colMeans(P)) }
+.a1 <- with(fx("auc_pair"), .auc_ref(s1, y)); .a2 <- with(fx("auc_pair"), .auc_ref(s2, y))
+s0_assert("IND-AUC-SE", "auc_delong", "se", "auc_pair",
+  sqrt(var(.a1$v1)/20 + var(.a1$v0)/40), 1e-12, "independent",
+  "DeLong, DeLong & Clarke-Pearson 1988 SE from the full matrix of pairs",
+  quote(corr_auc(fx("auc_pair")$s1, fx("auc_pair")$y)$.se))
+s0_assert("IND-AUC-PAIRED-SE", "auc_delong", "paired_se", "auc_pair",
+  sqrt(var(.a1$v1 - .a2$v1)/20 + var(.a1$v0 - .a2$v0)/40), 1e-12, "independent",
+  "DeLong paired SE from the full matrix of pairs; 0.32.6 gave twice this",
+  quote(compare(corr_auc(fx("auc_pair")$s1, fx("auc_pair")$y),
+                corr_auc(fx("auc_pair")$s2, fx("auc_pair")$y), design = "paired")$.se))
+s0_assert("IND-AUC-TEST", "auc_delong", "p_value", "auc_pair",
+  2*pnorm(-abs(qlogis(.a1$A)*.a1$A*(1 - .a1$A)/sqrt(var(.a1$v1)/20 + var(.a1$v0)/40))),
+  1e-12, "independent", "logit Wald test of AUC = 0.5; test() default null (OPEN-22)",
+  quote(test(corr_auc(fx("auc_pair")$s1, fx("auc_pair")$y))$p_value))
+# Hanley & McNeil's exact variance needs Q = P(two cases both beat one control).
+# Under two equal-variance normals Q is a bivariate normal probability with
+# correlation 1/2, written here as a one-factor integral.
+.size_auc <- local({ A <- 0.7; m <- qnorm(A)
+  Q <- integrate(function(u) pnorm((m - sqrt(.5)*u)/sqrt(.5))^2*dnorm(u), -Inf, Inf,
+                 rel.tol = 1e-10)$value
+  pw <- function(n) { a <- round(n/2); b <- n - a
+    k <- qlogis(A)*A*(1 - A)/sqrt((A*(1 - A) + (n - 2)*(Q - A^2))/(a*b))
+    pnorm(k - qnorm(.975)) + pnorm(-k - qnorm(.975)) }
+  n <- 8; while (pw(n) < .8) n <- n + 1; n })
+s0_assert("IND-AUC-SIZE", "auc_delong", "n", "auc_pair", .size_auc, 0.5, "independent",
+  "n for AUC .7 against .5, equal groups, 80% power; 0.32.6 said 14",
+  quote(size(corr_auc(fx("auc_pair")$s1, fx("auc_pair")$y), r1 = 0.7, prop = 0.5)$n))
+
+# B-129: paired Harrell's C and Uno's C, and half credit for tied scores in
+# Uno's C. References are written from the full matrix of pairs. The same values
+# come from survival::concordance() 3.8-9 (timewt = "n/G2" for Uno).
+tr_fixture("surv_pair", { k <- 1:60
+  list(t = ((k * 37) %% 61) / 10, s = as.integer(k %% 3 != 0),
+       r1 = (k * 7) %% 11 - (k * 37) %% 61 / 10, r2 = round((k * 5) %% 13 / 3 - (k * 37) %% 61 / 30)) })
+.conc_ref <- function(d, r, uno) {
+  # censoring curve: an event at u comes before a censoring at u (B-130)
+  cu <- sort(unique(d$t[d$s == 0]))
+  st <- vapply(cu, function(u) 1 - sum(d$t == u & d$s == 0) /
+                                   (sum(d$t > u) + sum(d$t == u & d$s == 0)), 0)
+  G <- vapply(d$t, function(u) prod(st[cu < u]), 0)
+  tau <- if (uno) quantile(d$t, .75) else Inf
+  U <- outer(d$t, d$t, "<") | (outer(d$t, d$t, "==") & rep(d$s == 0, each = length(d$t)))
+  W <- U * (d$s == 1 & d$t <= tau) * (if (uno) 1/G^2 else 1)
+  P <- W * outer(r, r, function(a, b) (a > b) + 0.5 * (a == b))
+  C <- sum(P) / sum(W); E <- P - C * W
+  list(C = C, psi = (rowSums(E) + colSums(E)) / sum(W)) }
+.cr <- function(r, uno) .conc_ref(fx("surv_pair"), fx("surv_pair")[[r]], uno)
+s0_assert("IND-UNO-TIED", "uno_c", "estimate", "surv_pair",
+  .cr("r2", TRUE)$C, 1e-12, "independent",
+  "Uno's C with half credit for tied scores; 0.32.7 gave none (B-129)",
+  quote(with(fx("surv_pair"), corr_uno(t, s, r2))$.estimate))
+s0_assert("IND-HARRELL-PAIRED-SE", "harrell_c", "paired_se", "surv_pair",
+  sqrt(sum((.cr("r1", FALSE)$psi - .cr("r2", FALSE)$psi)^2)), 1e-12, "independent",
+  "influence of a difference of two ratios of pair counts (B-129)",
+  quote(with(fx("surv_pair"), compare(corr_harrell(t, s, r1), corr_harrell(t, s, r2),
+                                      design = "paired"))$.se))
+s0_assert("IND-UNO-PAIRED-SE", "uno_c", "paired_se", "surv_pair",
+  sqrt(sum((.cr("r1", TRUE)$psi - .cr("r2", TRUE)$psi)^2)), 1e-12, "independent",
+  "influence of a difference of two weighted ratios; 0.32.7 was sqrt(n) too small (B-129)",
+  quote(with(fx("surv_pair"), compare(corr_uno(t, s, r1), corr_uno(t, s, r2),
+                                      design = "paired"))$.se))
+
+# B-130: the same data with times rounded up, so that many subjects share one.
+tr_fixture("surv_tied", { d <- fx("surv_pair"); d$t <- ceiling(d$t); d })
+.ct <- function(r, uno) .conc_ref(fx("surv_tied"), fx("surv_tied")[[r]], uno)
+s0_assert("IND-HARRELL-TIME-TIED", "harrell_c", "estimate", "surv_tied",
+  .ct("r1", FALSE)$C, 1e-12, "independent",
+  "a subject censored at t outlives an event at t, as in survival::concordance() (B-130)",
+  quote(with(fx("surv_tied"), corr_harrell(t, s, r1))$.estimate))
+s0_assert("IND-UNO-TIME-TIED", "uno_c", "estimate", "surv_tied",
+  .ct("r1", TRUE)$C, 1e-12, "independent",
+  "as above, with the censoring curve stepped once per distinct time (B-130)",
+  quote(with(fx("surv_tied"), corr_uno(t, s, r1))$.estimate))
+s0_assert("IND-UNO-TIME-TIED-SE", "uno_c", "se", "surv_tied",
+  sqrt(sum(.ct("r1", TRUE)$psi^2)), 1e-12, "independent",
+  "influence SE with tied times; survival::concordance() gives the same (B-130)",
+  quote(with(fx("surv_tied"), corr_uno(t, s, r1))$.se))
+s0_assert("IND-UNO-ROW-ORDER", "uno_c", "estimate", "surv_tied",
+  .ct("r1", TRUE)$C, 1e-12, "independent",
+  "the same data with rows reversed; 0.32.8 gave a different answer (B-130)",
+  quote(with(fx("surv_tied"), corr_uno(rev(t), rev(s), rev(r1)))$.estimate))
+
+# B-99, B-105: Hand-Till M. Estimates are written from the definition, pair of
+# classes by pair of classes. SEs are the delete-one jackknife within classes,
+# which uses no U-statistic algebra and is exact for a linear combination of
+# two-sample U-statistics.
+tr_fixture("ht_4", { i <- 1:80; k <- c(rep(1L, 26), rep(2L, 22), rep(3L, 18), rep(4L, 14))
+  mk <- function(a, m, w) { S <- sapply(1:4, function(j) round(((i * a[j]) %% m)/m + w*(k == j), 1))
+                            colnames(S) <- 1:4; S }
+  list(k = k, S1 = mk(c(7, 11, 13, 17), 19, .5), S2 = mk(c(5, 8, 9, 14), 23, .3),
+       s1 = round(k/2 + (i * 7) %% 11 / 5), s2 = round(k/3 + (i * 5) %% 13 / 5)) })
+.ht_ref <- function(S, k) {
+  auc <- function(hi, lo) mean(outer(hi, lo, function(a, b) (a > b) + 0.5 * (a == b)))
+  P <- combn(sort(unique(k)), 2)
+  mean(apply(P, 2, function(p) if (is.matrix(S))
+    (auc(S[k == p[2], p[2]], S[k == p[1], p[2]]) + auc(S[k == p[1], p[1]], S[k == p[2], p[1]]))/2
+    else auc(S[k == p[2]], S[k == p[1]]))) }
+.ht_jack <- function(f, k) { j <- vapply(seq_along(k), f, 0)
+  sqrt(sum(tapply(j, k, function(u) (length(u) - 1)/length(u) * sum((u - mean(u))^2)))) }
+.hd <- fx("ht_4")
+.drop <- function(S, i) if (is.matrix(S)) S[-i, ] else S[-i]
+.htM <- function(S) .ht_jack(function(i) .ht_ref(.drop(S, i), .hd$k[-i]), .hd$k)
+.htD <- function(S, U) .ht_jack(function(i) .ht_ref(.drop(S, i), .hd$k[-i]) -
+                                            .ht_ref(.drop(U, i), .hd$k[-i]), .hd$k)
+.hq <- function(s, ty) bquote(corr_auc(fx("ht_4")[[.(s)]], fx("ht_4")$k,
+                                       estimand = "Hand-Till", score_type = .(ty)))
+.hp <- function(s, u, ty) bquote(compare(.(.hq(s, ty)), .(.hq(u, ty)), design = "paired")$.se)
+s0_assert("IND-HT-CLASS", "auc_delong", "estimate", "ht_4", .ht_ref(.hd$S1, .hd$k), 1e-12,
+  "independent", "Hand & Till 2001: mean of pairwise AUCs, one score per class",
+  bquote(.(.hq("S1", "class"))$.estimate))
+s0_assert("IND-HT-SHARED", "auc_delong", "estimate", "ht_4", .ht_ref(.hd$s1, .hd$k), 1e-12,
+  "independent", "mean of pairwise AUCs, one shared score and ordered classes",
+  bquote(.(.hq("s1", "shared"))$.estimate))
+s0_assert("IND-HT-CLASS-SE", "auc_delong", "se", "ht_4", .htM(.hd$S1), 1e-10,
+  "independent", "delete-one jackknife within classes", bquote(.(.hq("S1", "class"))$.se))
+s0_assert("IND-HT-SHARED-SE", "auc_delong", "se", "ht_4", .htM(.hd$s1), 1e-10,
+  "independent", "delete-one jackknife within classes", bquote(.(.hq("s1", "shared"))$.se))
+s0_assert("IND-HT-CLASS-PAIRED-SE", "auc_delong", "paired_se", "ht_4",
+  .htD(.hd$S1, .hd$S2), 1e-10, "independent", "jackknife of the difference",
+  .hp("S1", "S2", "class"))
+s0_assert("IND-HT-SHARED-PAIRED-SE", "auc_delong", "paired_se", "ht_4",
+  .htD(.hd$s1, .hd$s2), 1e-10, "independent", "jackknife of the difference",
+  .hp("s1", "s2", "shared"))
+
+# B-131: t cutoff for Hand-Till M with three or more classes. Each class's share
+# of the variance comes from the same jackknife; df is Satterthwaite's formula.
+.ht_jv <- function(f, k) tapply(vapply(seq_along(k), f, 0), k,
+  function(u) (length(u) - 1)/length(u) * sum((u - mean(u))^2))
+.ht_df <- function(v, k) sum(v)^2 / sum(v^2 / (tabulate(k) - 1))
+.v1 <- .ht_jv(function(i) .ht_ref(.drop(.hd$S1, i), .hd$k[-i]), .hd$k)
+.vd <- .ht_jv(function(i) .ht_ref(.drop(.hd$S1, i), .hd$k[-i]) -
+                          .ht_ref(.drop(.hd$S2, i), .hd$k[-i]), .hd$k)
+.m1 <- .ht_ref(.hd$S1, .hd$k); .dm <- .m1 - .ht_ref(.hd$S2, .hd$k)
+.z1 <- sqrt(sum(.v1)) / (.m1 * (1 - .m1)); .dfd <- .ht_df(.vd, .hd$k)
+s0_assert("IND-HT-CI-LOWER", "auc_delong", "ci_lower", "ht_4",
+  plogis(qlogis(.m1) - qt(.975, .ht_df(.v1, .hd$k)) * .z1), 1e-10, "independent",
+  "logit interval, t cutoff with Satterthwaite df from jackknife variances (B-131)",
+  bquote(.(.hq("S1", "class"))$.ci_lower))
+s0_assert("IND-HT-CONFINT-80", "auc_delong", "ci_upper", "ht_4",
+  plogis(qlogis(.m1) + qt(.90, .ht_df(.v1, .hd$k)) * .z1), 1e-10, "independent",
+  "the same at another level, through confint()",
+  bquote(unname(confint(.(.hq("S1", "class")), level = 0.80)[1, 2])))
+s0_assert("IND-HT-TEST-P", "auc_delong", "test_p", "ht_4",
+  2 * pt(-abs(qlogis(.m1) - qlogis(.85)) / .z1, .ht_df(.v1, .hd$k)), 1e-10, "independent",
+  "test() of M = 0.85 with the same t cutoff",
+  bquote(test(.(.hq("S1", "class")), null = 0.85)$p_value))
+s0_assert("IND-HT-PAIRED-P", "auc_delong", "p_value", "ht_4",
+  2 * pt(-abs(atanh(.dm)) * (1 - .dm^2) / sqrt(sum(.vd)), .dfd), 1e-10, "independent",
+  "paired difference, t cutoff with df from the difference's own variances",
+  bquote(compare(.(.hq("S1", "class")), .(.hq("S2", "class")), design = "paired")$.p_value))
+
+# B-133: two-class AUC uses the t cutoff when one group is at least 3 times the
+# other. 15 against 45 is exactly at the switch; 16 against 45 is just below it.
+tr_fixture("auc_uneq", { i <- 1:60; y <- as.integer(i <= 15)
+  list(y = y, s1 = round(((i * 7) %% 19)/19 + .35*y, 1),
+              s2 = round(((i * 11) %% 23)/23 + .2*y, 1)) })
+.ud <- fx("auc_uneq"); .uy <- .ud$y + 1L
+.ujv <- function(f) .ht_jv(f, .uy)
+.uv1 <- .ujv(function(i) .ht_ref(.ud$s1[-i], .uy[-i]))
+.uvd <- .ujv(function(i) .ht_ref(.ud$s1[-i], .uy[-i]) - .ht_ref(.ud$s2[-i], .uy[-i]))
+.ua <- .ht_ref(.ud$s1, .uy); .udm <- .ua - .ht_ref(.ud$s2, .uy)
+.uz <- sqrt(sum(.uv1)) / (.ua * (1 - .ua))
+s0_assert("IND-AUC-UNEQ-CI", "auc_delong", "ci_lower", "auc_uneq",
+  plogis(qlogis(.ua) - qt(.975, .ht_df(.uv1, .uy)) * .uz), 1e-10, "independent",
+  "15 against 45: t cutoff, Satterthwaite df from jackknife variances (B-133)",
+  quote(with(fx("auc_uneq"), corr_auc(s1, y))$.ci_lower))
+s0_assert("IND-AUC-UNEQ-PAIRED-P", "auc_delong", "p_value", "auc_uneq",
+  2 * pt(-abs(atanh(.udm)) * (1 - .udm^2) / sqrt(sum(.uvd)), .ht_df(.uvd, .uy)), 1e-10,
+  "independent", "paired difference, same rule",
+  quote(with(fx("auc_uneq"), compare(corr_auc(s1, y), corr_auc(s2, y),
+                                     design = "paired"))$.p_value))
+.ud2 <- list(y = c(.ud$y, 1L), s1 = c(.ud$s1, .7)); .uy2 <- .ud2$y + 1L
+.ua2 <- .ht_ref(.ud2$s1, .uy2)
+.uv2 <- .ht_jv(function(i) .ht_ref(.ud2$s1[-i], .uy2[-i]), .uy2)
+s0_assert("IND-AUC-NEAR-EQUAL-CI", "auc_delong", "ci_lower", "auc_uneq",
+  plogis(qlogis(.ua2) - qnorm(.975) * sqrt(sum(.uv2)) / (.ua2 * (1 - .ua2))), 1e-10,
+  "independent", "16 against 45: still the normal cutoff",
+  quote(with(fx("auc_uneq"), corr_auc(c(s1, .7), c(y, 1L)))$.ci_lower))
+s0_assert("IND-HT-BOOT-DF", "auc_delong", "t_df", "ht_4", .ht_df(.v1, .hd$k), 1e-8,
+  "independent", "a bootstrap fit takes the same df (B-134)",
+  quote(corr_auc(fx("ht_4")$S1, fx("ht_4")$k, estimand = "Hand-Till", score_type = "class",
+                 method = "bootstrap", n_boot = 20)$.t_df))

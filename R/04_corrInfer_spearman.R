@@ -166,6 +166,35 @@
 }
 
 
+#' Influence values of Spearman's rho, ranks and ties included
+#'
+#' [0.32.5] .h1_spearman() treats the ranks as given. This one also carries each
+#' subject's effect on everyone else's rank. With F, G the mid-distribution
+#' functions, rho = (E[FG] - 1/4)/sqrt(Vx Vy) and Vx = (1 - sum p^3)/12, so
+#'   IF_N(x, y) = F(x)G(y) + E[phi(x, X)G(Y)] + E[phi(y, Y)F(X)] - 3E[FG]
+#'   phi(x, X)  = 1{x < X} + 1{x = X}/2,   IF_Vx = -(p(x)^2 - sum p^3)/4
+#' Used by compare() for the correlation between two rhos. O(n log n).
+#' @noRd
+.if_spearman <- function(x, y) {
+    n  <- length(x)
+    F  <- (rank(x) - 0.5) / n;  G <- (rank(y) - 0.5) / n
+    ab <- function(v, h) {                       # mean of h over v' > v, ties half
+        k <- match(v, u <- sort(unique(v)))
+        s <- as.numeric(rowsum(h, k))
+        ((sum(h) - cumsum(s)) + s / 2)[k] / n
+    }
+    th <- mean(F * G)
+    iN <- F * G + ab(x, G) + ab(y, F) - 3 * th
+    vf <- function(v) { p <- tabulate(match(v, unique(v))) / n
+                        q <- p[match(v, unique(v))]
+                        list(V = (1 - sum(p^3)) / 12, i = -(q^2 - sum(p^3)) / 4) }
+    vx <- vf(x);  vy <- vf(y)
+    if (vx$V <= 0 || vy$V <= 0) return(NULL)
+    r <- (th - 0.25) / sqrt(vx$V * vy$V)
+    iN / sqrt(vx$V * vy$V) - r / 2 * (vx$i / vx$V + vy$i / vy$V)
+}
+
+
 ## == #3  Bonett\u2013Wright SE =====================================================
 
 #' Bonett\u2013Wright (2000) SE on the Fisher z scale for Spearman's \u03c1
@@ -388,6 +417,7 @@ corr_spearman <- function(x,
         .ci_lower  = ci_lower,
         .ci_upper  = ci_upper,
         .h1_A      = h1_rho,   # IF vector (NULL unless Hawkins)
+        .if_obs    = .if_spearman(xv, yv),   # [0.32.5] all methods; for compare()
         .h1_B      = NULL,
         .h1_C      = NULL,
         .G         = 1.0,

@@ -120,10 +120,9 @@
 
 ## == #2  SE helpers ============================================================
 
-#' Fleiss (1971) asymptotic SE for weighted \u03ba
+#' Fleiss, Cohen & Everitt (1969) large-sample SE for weighted \u03ba
 #'
 #' The Fleiss formula is the standard reference implementation.
-#' For unweighted \u03ba it reduces to the simpler Cohen 1960 formula.
 #'
 #' @param kres   Output from .kappa_from_tab()
 #' @param N      Sample size
@@ -143,31 +142,17 @@
 
     denom <- 1 - p_exp
 
-    # Fleiss variance components (Fleiss, Cohen & Everitt 1969; eq. 12)
-    # For each cell (i,j): A_{ij} = w_{ij} \u2212 (row_sum_i + col_sum_j)
-    # where row_sum_i = \u03a3_j w_{ij} p_{+j}
-    #       col_sum_j = \u03a3_i w_{ij} p_{i+}
-    row_sums <- W %*% p_vec   # K-vector: \u03a3_j w_{ij} p_{+j}
-    col_sums <- t(W) %*% t_vec # K-vector: \u03a3_i w_{ij} p_{i+}
-
-    A <- matrix(0, K, K)
-    for (i in seq_len(K))
-        for (j in seq_len(K))
-            A[i, j] <- W[i, j] - (row_sums[i] + col_sums[j])
-
-    # Fleiss variance: (1/N) * [\u03a3_{ij} \u03c0_{ij}(A_{ij} - \u03ba(1-p_exp))\u00b2 \u2212 (p_obs - p_exp\u00b7\u03ba)\u00b2] / (1-p_exp)\u2074
-    # Simplified via:
-    sigma2 <- sum(pi * (A - kappa * denom)^2) -
-              (p_obs - 2 * p_exp + kappa * p_exp)^2   # wait \u2014 cleaner Fleiss form:
-    # Use standard Fleiss 1971 formula directly:
-    # V(\u03ba) = (1/N) \u00b7 1/(1-p_e)^2 \u00b7 [\u03a3\u03c0_{ij}(w_{ij} - (w_{i+} + w_{+j})(1-\u03ba))^2 - (\u03ba - p_e(1-\u03ba))^2]
-    B    <- matrix(0, K, K)
-    kpe  <- kappa * p_exp
-    for (i in seq_len(K))
-        for (j in seq_len(K))
-            B[i, j] <- W[i, j] - (row_sums[i] + col_sums[j]) * (1 - kappa)
-
-    var_kappa <- (sum(pi * B^2) - (p_obs - 2*p_exp + kpe)^2) / (N * denom^4)
+    # [0.32.4] B-114. Large-sample variance of weighted kappa:
+    #   V = [sum pi_ij (w_ij - (wbar_i. + wbar_.j)(1 - kappa))^2
+    #        - (kappa - p_e (1 - kappa))^2] / (N (1 - p_e)^2)
+    # Fleiss, J. L., Cohen, J., & Everitt, B. S. (1969). Large sample standard
+    # errors of kappa and weighted kappa. Psychological Bulletin, 72(5), 323-327.
+    # It equals the delta-method variance in .kappa_delta_se(). Until 0.32.3 the
+    # centring term and the power of (1 - p_e) were both wrong.
+    row_sums <- as.numeric(W %*% p_vec)     # sum_j w_ij p_+j
+    col_sums <- as.numeric(t(W) %*% t_vec)  # sum_i w_ij p_i+
+    B <- W - outer(row_sums, col_sums, "+") * (1 - kappa)
+    var_kappa <- (sum(pi * B^2) - (kappa - p_exp * (1 - kappa))^2) / (N * denom^2)
 
     if (var_kappa <= 0) return(NA_real_)
     sqrt(var_kappa)
@@ -175,7 +160,7 @@
 
 #' Delta-method SE for weighted \u03ba (via gradient \u2207\u03ba w.r.t. \u03c0)
 #'
-#' \u2202\u03ba/\u2202\u03c0_{ij} = (w_{ij} - p_exp\u00b7(\u03ba+1) + p_obs\u00b7\u03ba ... ) / (1 - p_exp)
+#' \u2202\u03ba/\u2202\u03c0_{ij} = (w_{ij} - (1-\u03ba)\u00b7(wbar_{i.} + wbar_{.j})) / (1 - p_exp)
 #' Full derivation: quotient rule on \u03ba = (p_obs - p_exp)/(1 - p_exp).
 #'
 #' @param kres   Output from .kappa_from_tab()
@@ -211,9 +196,10 @@
         for (l in seq_len(K))
             dpexp[(k-1L)*K + l] <- row_sums[k] + col_sums[l]
 
-    # Quotient rule: \u2202\u03ba/\u2202\u03c0 = [\u2202p_obs/\u2202\u03c0 \u00b7 (1-p_exp) + (p_obs-p_exp)\u00b7\u2202p_exp/\u2202\u03c0] / (1-p_exp)\u00b2
-    dphi <- (dpobs * denom + (p_obs - p_exp) * dpexp) / denom^2
-    # Simpler: dphi = dpobs/denom + kappa*dpexp/denom  (equivalent)
+    # Quotient rule on kappa = (p_obs - p_exp)/(1 - p_exp):
+    #   dkappa = (dp_obs - (1 - kappa) dp_exp) / (1 - p_exp)
+    # [0.32.4] B-114. The second term had the wrong sign and size until 0.32.3.
+    dphi <- (dpobs - (1 - kappa) * dpexp) / denom
 
     V_simple  <- as.vector(t(dphi) %*% sigma %*% dphi) / N_eff
     se_simple <- if (V_simple > 0) sqrt(V_simple) else NA_real_
@@ -419,17 +405,6 @@ corr_kappa <- function(data     = NULL,
                     "less"      = pnorm(zK/z_se, lower.tail=TRUE))
             }
 
-        } else if (method == "delta") {
-            se <- dse$se
-            if (!is.na(se) && se > 0) {
-                ci_lower <- kappa - za2 * se
-                ci_upper <- kappa + za2 * se
-                p_value  <- switch(ha,
-                    "two-sided" = 2*pnorm(-abs(kappa)/se),
-                    "greater"   = pnorm(kappa/se, lower.tail=FALSE),
-                    "less"      = pnorm(kappa/se, lower.tail=TRUE))
-            }
-
         } else if (method == "bootstrap") {
             boot_est <- replicate(as.integer(n_boot), {
                 idx <- sample(N, replace = TRUE)
@@ -489,6 +464,7 @@ corr_kappa <- function(data     = NULL,
         .pi_vec     = prVec,
         .sigma      = sigma_pi,
         .dphi       = dphi,
+        .if_obs     = if (has_df) .if_table(dphi, r1_idx, r2_idx, K, w_use) else NULL,
         .data_hash  = data_hash,
         .conf_mat   = count_tab
     )

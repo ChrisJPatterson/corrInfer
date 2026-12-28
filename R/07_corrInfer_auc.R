@@ -1,0 +1,580 @@
+# Title:  corrInfer \u2014 AUC for classification
+# Institution: University of Southern California, Imaging Genomics Center (IGC)
+# -----------------------------------------------------------------------------
+#
+# AUC = P(score of a case > score of a control) + P(tie)/2 = U/(n1 n0)
+#
+# [0.32.7] B-103. Moved here from 07_corrInfer_survival.R. Until 0.32.6 the call
+# was corr_auc(time, status, risk), and time was never used in the estimate.
+# corr_auc(score, label) says what it is. The old form is gone, by decision.
+#
+# Contents
+#   .parse_auc()         score and label to cases and controls
+#   .auc_delong_stats()  AUC, DeLong SE, per-subject components
+#   .parse_hand_till()   score and label for three or more classes
+#   .hand_till_stats()   Hand-Till M, SE, per-subject influence
+#   corr_auc()
+#   .paired_auc()        paired compare()
+#   planning             power() and size() against a null of 0.5
+# -----------------------------------------------------------------------------
+
+
+#' Sort scores into cases and controls
+#'
+#' Which class is the case is never guessed from alphabetical order:
+#'   logical                TRUE
+#'   numeric                the larger of the two values
+#'   factor                 the second level
+#'   character              `positive` is required
+#' @noRd
+.parse_auc <- function(score, label, data = NULL, positive = NULL) {
+    if (!is.null(data)) {
+        if (!is.data.frame(data))
+            stop("corr_auc(): 'data' must be a data frame. Since 0.32.7 the call is ",
+                 "corr_auc(score, label); time is no longer an argument.",
+                 call. = FALSE)
+        pick <- function(v, what) {
+            if (!is.character(v) || length(v) != 1L || is.null(data[[v]]))
+                stop("corr_auc(): with data=, ", what, " must be the name of a column.",
+                     call. = FALSE)
+            data[[v]]
+        }
+        score <- pick(score, "score");  label <- pick(label, "label")
+    }
+    if (!is.numeric(score) && !is.ordered(score))
+        stop("corr_auc(): score must be numeric or an ordered factor.", call. = FALSE)
+    score <- as.numeric(score)
+    if (length(score) != length(label))
+        stop("corr_auc(): score and label must have the same length.", call. = FALSE)
+
+    ok <- !is.na(score) & !is.na(label)
+    if (any(!ok))
+        warning("corr_auc(): ", sum(!ok), " observations with a missing score or ",
+                "label removed.", call. = FALSE)
+    score <- score[ok];  label <- label[ok]
+
+    vals <- if (is.factor(label)) levels(droplevels(label)) else sort(unique(label))
+    if (length(vals) > 2L)
+        stop("corr_auc(): label has ", length(vals), " classes, and AUC needs two. ",
+             "For all classes at once use estimand = \"Hand-Till\" with score_type.",
+             call. = FALSE)
+    if (length(vals) < 2L)
+        stop("corr_auc(): label has only one class.", call. = FALSE)
+
+    if (is.null(positive)) {
+        if (is.character(label))
+            stop("corr_auc(): say which label is the case, for example positive = \"",
+                 vals[2L], "\".", call. = FALSE)
+        positive <- vals[2L]
+    } else if (length(positive) != 1L || !as.character(positive) %in% as.character(vals))
+        stop("corr_auc(): positive must be one of the two labels: ",
+             paste(vals, collapse = ", "), ".", call. = FALSE)
+
+    case <- as.character(label) == as.character(positive)
+    list(score = score, case = case, n = length(score),
+         positive = as.character(positive),
+         negative = setdiff(as.character(vals), as.character(positive)),
+         data_hash = .data_hash(length(score), case))
+}
+
+
+#' AUC, DeLong SE and per-subject components
+#'
+#' DeLong, E. R., DeLong, D. M., & Clarke-Pearson, D. L. (1988). Comparing the
+#' areas under two or more correlated receiver operating characteristic curves:
+#' a nonparametric approach. Biometrics, 44(3), 837-845.
+#'
+#' Each component is a difference of midranks, so the cost is that of a sort. A
+#' tied pair counts 1/2.
+#' @return list(AUC, n1, n0, V1, V0, se)
+#' @noRd
+.auc_delong_stats <- function(score, case) {
+    n1 <- sum(case);  n0 <- sum(!case)
+    if (n1 == 0L || n0 == 0L)
+        return(list(AUC = NA_real_, n1 = n1, n0 = n0, V1 = NULL, V0 = NULL,
+                    se = NA_real_))
+    r  <- rank(score)
+    V1 <- (r[case] - rank(score[case])) / n0         # share of controls below
+    V0 <- 1 - (r[!case] - rank(score[!case])) / n1   # share of cases above
+    list(AUC = mean(V1), n1 = n1, n0 = n0, V1 = V1, V0 = V0,
+         se = if (n1 > 1L && n0 > 1L) sqrt(stats::var(V1)/n1 + stats::var(V0)/n0)
+              else NA_real_)
+}
+
+
+## == Hand-Till M ==============================================================
+##
+## [0.32.10] B-99, B-105. The average of the pairwise AUCs, each pair of classes
+## weighted equally, so class sizes do not enter the estimand:
+##
+##     M = 2/(K(K-1)) * sum over k < l of A(k, l)
+##
+## Hand, D. J., & Till, R. J. (2001). A simple generalisation of the area under
+## the ROC curve for multiple class classification problems. Machine Learning,
+## 45(2), 171-186.
+##
+## Two kinds of score give two different estimands, and the caller must say which:
+##   "class"   one score per class, e.g. predicted probabilities. This is Hand &
+##             Till's own setting. A(k, l) = [A(k|l) + A(l|k)]/2, where A(k|l)
+##             uses the class-k score to separate class k from class l.
+##   "shared"  one score for everyone and classes in order. A(k, l) is the chance
+##             that a subject of the higher class has the higher score.
+##
+## Hand & Till give no SE and recommend the bootstrap. The SE here is ours. M is
+## a linear combination of two-sample U-statistics, so each subject's influence
+## is the matching combination of its DeLong components, summed over every pair
+## its class belongs to. Dropping the covariance between pairs would make the SE
+## about 10% too small (A-35).
+##
+## [0.32.11] B-131. Intervals and p-values use a t cutoff with Satterthwaite
+## degrees of freedom, because the SE rests on one variance per class and a small
+## class estimates its own badly. A normal cutoff covered .81-.94 with 3 subjects
+## in the smallest class and .91-.94 with 6 (sizes 42/12/6). With two classes M is
+## the ordinary AUC and follows the AUC's rule, in .uses_t().
+
+#' Does an AUC or a Hand-Till M use a t cutoff?
+#'
+#' [0.32.12] B-133. With three or more classes, always. With two, when one group
+#' is at least 3 times the other. Chosen from a grid of 756 cells: a normal cutoff
+#' is too narrow when groups are unequal, and t is too wide when both are small
+#' and equal. The rule is the same for DeLong and bootstrap SEs, whose coverage
+#' agreed closely.
+#' @param nk Class sizes
+#' @noRd
+.uses_t <- function(nk) length(nk) > 2L || max(nk) >= 3 * min(nk)
+
+#' Satterthwaite degrees of freedom from influence values and their classes
+#'
+#' With v_k the part of the variance that comes from class k,
+#' df = (sum v_k)^2 / sum(v_k^2 / (n_k - 1)).
+#' @noRd
+.class_df <- function(psi, k) {
+    v  <- tapply(psi^2, k, sum);  nk <- tapply(psi, k, length)
+    if (!isTRUE(sum(v) > 0)) return(NA_real_)
+    sum(v)^2 / sum(v^2 / (nk - 1))
+}
+
+#' Parse score and label for Hand-Till M
+#' @return list(S, k, classes, n, type, data_hash). S is a matrix with one column
+#'   per class ("class") or one column ("shared"); k is the class index.
+#' @noRd
+.parse_hand_till <- function(score, label, data = NULL, score_type) {
+    if (!is.null(data)) {
+        if (!is.data.frame(data))
+            stop("corr_auc(): 'data' must be a data frame.", call. = FALSE)
+        if (!is.character(label) || length(label) != 1L || is.null(data[[label]]))
+            stop("corr_auc(): with data=, label must be the name of a column.",
+                 call. = FALSE)
+        if (!is.character(score) || !all(score %in% names(data)))
+            stop("corr_auc(): with data=, score must hold column names.", call. = FALSE)
+        cols  <- score
+        score <- if (score_type == "class")
+                     stats::setNames(data[cols], names(cols) %||% cols)
+                 else if (length(cols) == 1L) data[[cols]] else data[cols]
+        label <- data[[label]]
+    }
+
+    if (score_type == "shared") {
+        if (is.data.frame(score) || NCOL(score) != 1L)
+            stop("corr_auc(): score_type = \"shared\" needs one score per subject. ",
+                 "For one score per class use score_type = \"class\".", call. = FALSE)
+        if (!is.numeric(score) && !is.ordered(score))
+            stop("corr_auc(): score must be numeric or an ordered factor.", call. = FALSE)
+        if (is.character(label))
+            stop("corr_auc(): a shared score needs ordered classes. Make label a ",
+                 "factor with its levels from lowest to highest.", call. = FALSE)
+        S <- matrix(as.numeric(score), ncol = 1L)
+    } else {
+        if (!is.matrix(score) && !is.data.frame(score))
+            stop("corr_auc(): score_type = \"class\" needs a matrix or data frame ",
+                 "with one column per class.", call. = FALSE)
+        S <- as.matrix(score)
+        if (!is.numeric(S))
+            stop("corr_auc(): the class scores must be numeric.", call. = FALSE)
+        if (is.null(colnames(S)) || anyDuplicated(colnames(S)))
+            stop("corr_auc(): name each score column after its class.", call. = FALSE)
+    }
+    if (nrow(S) != length(label))
+        stop("corr_auc(): score and label must have the same number of subjects.",
+             call. = FALSE)
+
+    ok <- !is.na(label) & stats::complete.cases(S)
+    if (any(!ok))
+        warning("corr_auc(): ", sum(!ok), " observations with a missing score or ",
+                "label removed.", call. = FALSE)
+    S <- S[ok, , drop = FALSE];  label <- label[ok]
+    classes <- as.character(if (is.factor(label)) levels(droplevels(label))
+                            else sort(unique(label)))
+    if (length(classes) < 2L)
+        stop("corr_auc(): label has only one class.", call. = FALSE)
+
+    if (score_type == "class") {
+        miss <- setdiff(classes, colnames(S))
+        if (length(miss))
+            stop("corr_auc(): no score column for class ", paste(miss, collapse = ", "),
+                 ". Columns: ", paste(colnames(S), collapse = ", "), ".", call. = FALSE)
+        extra <- setdiff(colnames(S), classes)
+        if (length(extra))
+            warning("corr_auc(): no subjects in class ", paste(extra, collapse = ", "),
+                    "; M averages over the other classes only.", call. = FALSE)
+        S <- S[, classes, drop = FALSE]
+    }
+    k <- match(as.character(label), classes)
+    list(S = S, k = k, classes = classes, n = length(k), type = score_type,
+         data_hash = .data_hash(length(k), k))
+}
+
+
+#' Hand-Till M, its SE, the pairwise AUCs and per-subject influence values
+#'
+#' psi is scaled so that SE(M) = sqrt(sum(psi^2)); with two classes this is
+#' DeLong's SE.
+#' @noRd
+.hand_till_stats <- function(S, k, K) {
+    nk <- tabulate(k, K)
+    if (any(nk == 0L)) return(list(M = NA_real_, se = NA_real_))
+    w <- 2 / (K * (K - 1))
+    h <- numeric(length(k));  A <- matrix(NA_real_, K, K)
+    for (a in seq_len(K - 1L)) for (b in (a + 1L):K) {
+        i <- which(k == a | k == b);  hi <- k[i] == b
+        if (ncol(S) == 1L) {
+            st <- .auc_delong_stats(S[i, 1L], hi)
+            up <- st$V1;  dn <- st$V0
+        } else {
+            sb <- .auc_delong_stats(S[i, b], hi)     # A(b|a): b above a on score b
+            sa <- .auc_delong_stats(S[i, a], !hi)    # A(a|b): a above b on score a
+            up <- (sb$V1 + sa$V0) / 2                # subjects of class b
+            dn <- (sb$V0 + sa$V1) / 2                # subjects of class a
+        }
+        h[i[hi]]  <- h[i[hi]]  + w * up
+        h[i[!hi]] <- h[i[!hi]] + w * dn
+        A[a, b] <- A[b, a] <- mean(up)
+    }
+    M   <- w * sum(A[upper.tri(A)])
+    psi <- if (all(nk > 1L))
+               (h - (rowsum(h, k)[, 1L] / nk)[k]) / sqrt(nk * (nk - 1))[k] else NULL
+    list(M = M, se = if (is.null(psi)) NA_real_ else sqrt(sum(psi^2)),
+         psi = psi, A = A, nk = nk)
+}
+
+
+#' Area under the ROC curve, for two classes or for several
+#'
+#' The probability that a randomly chosen case scores higher than a randomly
+#' chosen control, counting a tie as one half. No discrimination is 0.5.
+#'
+#' With three or more classes, \code{estimand = "Hand-Till"} averages the AUCs of
+#' all pairs of classes, each pair counting equally (Hand & Till 2001). No
+#' discrimination is again 0.5. Say with \code{score_type} which score you have:
+#' the two kinds measure different things and are not comparable.
+#'
+#' For a time-to-event outcome with censoring use \code{\link{corr_harrell}} or
+#' \code{\link{corr_uno}}.
+#'
+#' The interval and p-value use a t distribution with Satterthwaite degrees of
+#' freedom for Hand-Till with three or more classes, and for two classes when one
+#' group is at least 3 times the other; otherwise the normal. This holds for
+#' DeLong and bootstrap SEs. Intervals can still be too narrow with fewer than 5
+#' subjects in a class (Hand-Till warns), and for an AUC near 0.9 when the smaller
+#' group's scores are also the more variable.
+#'
+#' If the score was fitted to these same subjects, neither the AUC nor its SE
+#' allows for that fitting. Score new subjects, or cross-validate.
+#'
+#' @param score Numeric score (or ordered factor), higher meaning more likely to
+#'   be a case. A column name when \code{data} is given. For Hand-Till with
+#'   \code{score_type = "class"}: a matrix or data frame with one column per
+#'   class, named after the classes; with \code{data}, the column names, named by
+#'   class where they differ, as in \code{c(CN = "p_cn", AD = "p_ad")}.
+#' @param label Outcome: 0/1 or any two numbers, logical, factor, or character.
+#'   A column name when \code{data} is given. For a shared score with several
+#'   classes, numbers or a factor with its levels from lowest to highest.
+#' @param data  Optional data frame.
+#' @param positive Which label is the case. Default: \code{TRUE}, the larger
+#'   number, or the second factor level. Required for character labels.
+#' @param estimand \code{"AUC"} for two classes, \code{"Hand-Till"} for two or more.
+#' @param score_type Required for Hand-Till. \code{"class"}: one score per class,
+#'   such as predicted probabilities. \code{"shared"}: one score for everyone, with
+#'   the classes in order.
+#' @param alpha Significance level.
+#' @param method \code{"DeLong"} (what \code{"auto"} uses; \code{"delta"} is the
+#'   same thing) or \code{"bootstrap"}, which resamples subjects.
+#' @param n_boot Number of bootstrap resamples.
+#' @param ha Direction of the alternative to AUC = 0.5.
+#' @param test_assumptions,alpha_assumptions As for the other fitting functions.
+#' @return corr_fit with measure = "auc_delong". The interval is built on the
+#'   logit scale; the p-value tests AUC = 0.5.
+#' @export
+corr_auc <- function(score, label, data = NULL, positive = NULL,
+                     estimand = c("AUC", "Hand-Till"), alpha = 0.05,
+                     method = c("auto", "DeLong", "delta", "bootstrap"),
+                     n_boot = 500L,
+                     ha = c("two-sided", "greater", "less"),
+                     test_assumptions = FALSE, alpha_assumptions = 0.05,
+                     score_type = NULL) {
+    ha       <- match.arg(ha)
+    method   <- match.arg(method)
+    estimand <- match.arg(estimand)
+    if (method %in% c("auto", "delta")) method <- "DeLong"
+
+    multi <- estimand == "Hand-Till"
+    t_df  <- NULL                 # NULL means a normal cutoff
+    if (multi) {
+        if (!isTRUE(score_type %in% c("shared", "class")))
+            stop("corr_auc(): Hand-Till needs score_type. Use \"class\" for one score ",
+                 "per class (such as predicted probabilities), or \"shared\" for one ",
+                 "score and ordered classes.", call. = FALSE)
+        if (!is.null(positive))
+            stop("corr_auc(): positive applies to two-class AUC only.", call. = FALSE)
+        inp    <- .parse_hand_till(score, label, data, score_type)
+        K      <- length(inp$classes)
+        st     <- .hand_till_stats(inp$S, inp$k, K)
+        AUC    <- st$M
+        psi  <- st$psi;  nk <- st$nk
+        k    <- inp$k
+        if (K > 2L && min(nk) < 5L)
+            warning("corr_auc(): the smallest class has ", min(st$nk), " subjects. ",
+                    "The interval may be too narrow: in simulation a 95% interval ",
+                    "covered 86-96% with 3 subjects in the smallest class.",
+                    call. = FALSE)
+        refit  <- function(i) .hand_till_stats(inp$S[i, , drop = FALSE], inp$k[i], K)$M
+    } else {
+        if (!is.null(score_type))
+            stop("corr_auc(): score_type applies to estimand = \"Hand-Till\" only.",
+                 call. = FALSE)
+        inp    <- .parse_auc(score, label, data, positive)
+        st     <- .auc_delong_stats(inp$score, inp$case)
+        AUC    <- st$AUC
+        nk     <- c(st$n0, st$n1)
+        k      <- inp$case + 1L
+        psi    <- if (is.na(st$se)) NULL else {
+            p <- numeric(inp$n)
+            p[inp$case]  <- (st$V1 - AUC) / sqrt(st$n1 * (st$n1 - 1))
+            p[!inp$case] <- (st$V0 - AUC) / sqrt(st$n0 * (st$n0 - 1))
+            p
+        }
+        refit  <- function(i) .auc_delong_stats(inp$score[i], inp$case[i])$AUC
+    }
+    se <- st$se
+    if (!is.null(psi) && .uses_t(nk)) {
+        t_df <- .class_df(psi, k)
+        if (is.na(t_df)) t_df <- NULL
+    }
+
+    n_boot_valid <- NA_integer_
+    if (method == "bootstrap") {
+        b <- vapply(seq_len(n_boot), function(i)
+            refit(sample.int(inp$n, replace = TRUE)), numeric(1L))
+        b <- b[is.finite(b)]                    # a resample can miss a class
+        n_boot_valid <- length(b)
+        se <- if (n_boot_valid > 1L) stats::sd(b) else NA_real_
+    }
+
+    z_se <- ci_lower <- ci_upper <- p_value <- NA_real_
+    if (AUC > 0 && AUC < 1 && isTRUE(se > 0)) {
+        z_se <- se / (AUC * (1 - AUC))
+        z    <- stats::qlogis(AUC)
+        d    <- t_df %||% Inf     # qt() and pt() with Inf are the normal
+        ci   <- stats::plogis(z + c(-1, 1) * stats::qt(1 - alpha/2, d) * z_se)
+        ci_lower <- ci[1L];  ci_upper <- ci[2L]
+        p_value  <- switch(ha,
+            "two-sided" = 2 * stats::pt(-abs(z) / z_se, d),
+            "greater"   = stats::pt(-z / z_se, d),
+            "less"      = stats::pt(z / z_se, d))
+    } else warning("corr_auc(): no SE or interval. The score separates the classes ",
+                   "completely, or a class has only one subject.", call. = FALSE)
+
+    fit <- new_corr_fit(
+        .estimate = AUC, .measure = "auc_delong",
+        .estimand = if (multi) "Hand-Till M" else "AUC",
+        .method = method,
+        .n_boot = if (method == "bootstrap") as.integer(n_boot) else NA_integer_,
+        .n_boot_valid = as.integer(n_boot_valid),
+        .n = inp$n, .n_eff = as.numeric(inp$n), .alpha = alpha,
+        .se = se, .z_se = z_se, .z_transform = "logit",
+        .p_value = p_value, .ci_lower = ci_lower, .ci_upper = ci_upper,
+        # Hand-Till: influence values with SE = sqrt(sum(psi^2)), in .h1_A alone.
+        # Two-class AUC: DeLong components, on the AUC scale. Until 0.32.6 these were on the 2 AUC - 1 scale while
+        # the estimate was not, which doubled the SE of every paired comparison.
+        .h1_A = if (multi) st$psi else st$V1 - AUC,
+        .h1_B = if (multi) NULL else st$V0 - AUC, .h1_C = NULL,
+        .data_hash = inp$data_hash)
+    fit$.t_df      <- t_df
+    fit$.class_idx <- k
+    if (multi) {
+        fit$.score_type <- inp$type
+        fit$.n_class    <- stats::setNames(st$nk, inp$classes)
+        ab <- which(upper.tri(st$A), arr.ind = TRUE)
+        ab <- ab[order(ab[, 1L], ab[, 2L]), , drop = FALSE]
+        fit$.pairwise   <- data.frame(class_1 = inp$classes[ab[, 1L]],
+                                      class_2 = inp$classes[ab[, 2L]],
+                                      AUC = st$A[ab], stringsAsFactors = FALSE)
+    } else {
+        fit$.r_rb     <- 2 * AUC - 1
+        fit$.n1       <- st$n1;         fit$.n0       <- st$n0
+        fit$.positive <- inp$positive;  fit$.negative <- inp$negative
+    }
+    .post_process_fit(fit, test_assumptions_arg = test_assumptions,
+                      raw_data = NULL, alpha_asm = alpha_assumptions)
+}
+
+#' Paired compare for two-class AUC and for Hand-Till M
+#' @noRd
+.paired_auc <- function(fit1, fit2, alpha, ha) {
+    if (!identical(fit1$.estimand, fit2$.estimand))
+        stop("paired AUC: one fit is a two-class AUC and the other Hand-Till M.",
+             call. = FALSE)
+    if (!is.null(fit1$.class_idx) && !is.null(fit2$.class_idx) &&
+        fit1$.n == fit2$.n && !identical(fit1$.class_idx, fit2$.class_idx) &&
+        identical(tabulate(fit1$.class_idx), tabulate(fit2$.class_idx)))
+        stop("paired ", if (identical(fit1$.estimand, "AUC")) "AUC" else "Hand-Till",
+             ": the class labels are not in the same order, so the rows are not ",
+             "the same subjects.", call. = FALSE)
+    if (!identical(fit1$.estimand, "Hand-Till M")) {
+        res <- .paired_rank_biserial(fit1, fit2, alpha, ha)
+        # [0.32.12] The caller builds the interval and p-value from res$df.
+        if (.uses_t(c(fit1$.n1, fit1$.n0))) {
+            v  <- c(stats::var(fit1$.h1_A - fit2$.h1_A) / fit1$.n1,
+                    stats::var(fit1$.h1_B - fit2$.h1_B) / fit1$.n0)
+            if (sum(v) > 0)
+                res$df <- sum(v)^2 / sum(v^2 / (c(fit1$.n1, fit1$.n0) - 1))
+        }
+        return(res)
+    }
+    if (is.null(fit1$.h1_A) || is.null(fit2$.h1_A))
+        stop("paired Hand-Till: every class needs at least two subjects.", call. = FALSE)
+    if (fit1$.n != fit2$.n || !identical(fit1$.n_class, fit2$.n_class))
+        stop("paired Hand-Till: the fits have different subjects or classes.",
+             call. = FALSE)
+    if (is.null(fit1$.class_idx) || is.null(fit2$.class_idx))
+        stop("paired Hand-Till: fit made by corrInfer 0.32.10. Refit.", call. = FALSE)
+    d <- if (.uses_t(fit1$.n_class))
+             .class_df(fit1$.h1_A - fit2$.h1_A, fit1$.class_idx) else Inf
+    .paired_influence(fit1, fit2, alpha, ha, "HandTill_influence_paired",
+                      df = if (is.na(d)) Inf else d)
+}
+
+.register_paired_hawkins("auc_delong", ".paired_auc")
+
+
+## == Planning =================================================================
+##
+## [0.32.7] B-128. Until 0.32.6 power() and size() planned an AUC like a
+## correlation, against a null of 0, and said n = 14 would do for AUC = 0.70.
+##
+## The exact variance of U/(n1 n0) needs P(two random cases both beat one control)
+## and its mirror image. They are taken from two normal distributions with equal
+## variance and the stated AUC (the equal-variance binormal model). The test is
+## the one in the fit: logit(AUC) against logit(r0), with the SE at the AUC, and a
+## t cutoff where the fit uses one.
+
+#' @noRd
+.auc_plan_var <- function(A, n1, n0) {
+    mu <- sqrt(2) * stats::qnorm(A)
+    Q  <- stats::integrate(function(x) stats::pnorm(mu - x)^2 * stats::dnorm(x),
+                           -Inf, Inf, rel.tol = 1e-9)$value
+    (A * (1 - A) + (n1 + n0 - 2) * (Q - A^2)) / (n1 * n0)
+}
+
+#' @noRd
+.auc_plan_power <- function(n, r0, r1, alpha, ha, prop) {
+    n1 <- max(2, round(n * prop));  n0 <- n - n1
+    if (n0 < 2) return(0)
+    k  <- (stats::qlogis(r1) - stats::qlogis(r0)) * r1 * (1 - r1) /
+          sqrt(.auc_plan_var(r1, n1, n0))
+    # [0.32.12] Same cutoff as the fit: t when one group is planned at 3 times the
+    # other or more. In the binormal model each group's share of the variance is
+    # proportional to 1/size, which gives the degrees of freedom.
+    q  <- alpha / if (ha == "two-sided") 2 else 1
+    if (max(prop, 1 - prop) >= 3 * min(prop, 1 - prop) - 1e-9) {
+        v  <- 1 / c(n1, n0)
+        d  <- sum(v)^2 / sum(v^2 / (c(n1, n0) - 1))
+        tc <- stats::qt(1 - q, d)
+        up <- stats::pt(tc, d, ncp = k, lower.tail = FALSE)
+        lo <- stats::pt(-tc, d, ncp = k)
+    } else {
+        za <- stats::qnorm(1 - q)
+        up <- stats::pnorm(k - za);  lo <- stats::pnorm(-k - za)
+    }
+    switch(ha, "two-sided" = up + lo, "greater" = up, "less" = lo)
+}
+
+#' @noRd
+.auc_plan_args <- function(x, r0, r1, alpha, ha, prop, fn) {
+    if (!identical(x$.measure, "auc_delong"))
+        stop(fn, "(): there is no planning formula for ", x$.measure, " yet.",
+             call. = FALSE)
+    if (identical(x$.estimand, "Hand-Till M"))
+        stop(fn, "(): there is no planning formula for Hand-Till M yet.", call. = FALSE)
+    r1    <- r1 %||% x$.estimate
+    alpha <- alpha %||% x$.alpha %||% 0.05
+    prop  <- prop %||% (x$.n1 / (x$.n1 + x$.n0))
+    if (!isTRUE(r0 > 0 && r0 < 1 && r1 > 0 && r1 < 1))
+        stop(fn, "(): r0 and r1 are AUCs and must lie between 0 and 1.", call. = FALSE)
+    if (!isTRUE(prop > 0 && prop < 1))
+        stop(fn, "(): prop, the share of cases, must lie between 0 and 1.", call. = FALSE)
+    list(r0 = r0, r1 = r1, alpha = alpha, prop = prop,
+         margins = sprintf("%.0f%% cases", 100 * prop))
+}
+
+.CONCORDANCE <- c("auc_delong", "harrell_c", "uno_c")
+
+{
+    .power_corr_fit_pre_auc <- power.corr_fit
+
+    #' @noRd
+    power.corr_fit <- function(x, n = NULL, r0 = NULL, r1 = NULL, alpha = NULL,
+                                scale = NULL,
+                                ha = c("two-sided", "greater", "less"),
+                                prop = NULL, ...) {
+        if (!isTRUE(x$.measure %in% .CONCORDANCE))
+            return(.power_corr_fit_pre_auc(x = x, n = n, r0 = r0 %||% 0, r1 = r1,
+                       alpha = alpha, scale = scale, ha = ha, ...))
+        ha <- match.arg(ha)
+        a  <- .auc_plan_args(x, r0 %||% 0.5, r1, alpha, ha, prop, "power")
+        n  <- n %||% x$.n
+        structure(list(power = .auc_plan_power(n, a$r0, a$r1, a$alpha, ha, a$prop),
+                       n = n, r0 = a$r0, r1 = a$r1, alpha = a$alpha, scale = scale,
+                       ha = ha, measure = x$.measure, estimand = "AUC",
+                       variance_src = "binormal", margins_src = a$margins),
+                  class = "corr_power")
+    }
+}
+
+{
+    .size_corr_fit_pre_auc <- size.corr_fit
+
+    #' @noRd
+    size.corr_fit <- function(x, power = 0.80, r0 = NULL, r1 = NULL, alpha = NULL,
+                               scale = NULL,
+                               ha = c("two-sided", "greater", "less"),
+                               prop = NULL, ...) {
+        if (!isTRUE(x$.measure %in% .CONCORDANCE))
+            return(.size_corr_fit_pre_auc(x = x, power = power, r0 = r0 %||% 0,
+                       r1 = r1, alpha = alpha, scale = scale, ha = ha, ...))
+        ha <- match.arg(ha)
+        a  <- .auc_plan_args(x, r0 %||% 0.5, r1, alpha, ha, prop, "size")
+        if (!isTRUE(power > a$alpha && power < 1))
+            stop("size(): power must lie between alpha and 1.", call. = FALSE)
+        if (a$r1 == a$r0 || (ha == "greater" && a$r1 < a$r0) ||
+            (ha == "less" && a$r1 > a$r0))
+            stop("size(): r1 must differ from r0, in the direction of ha.",
+                 call. = FALSE)
+        f  <- function(n) .auc_plan_power(n, a$r0, a$r1, a$alpha, ha, a$prop)
+        hi <- 8
+        while (f(hi) < power) {
+            hi <- hi * 2
+            if (hi > 5e7) stop("size(): no feasible n found.", call. = FALSE)
+        }
+        # Rounding the number of cases makes power dip a little between n's.
+        lo <- max(4, hi / 2)
+        while (hi - lo > 1) { ns <- (lo + hi) %/% 2; if (f(ns) >= power) hi <- ns else lo <- ns }
+        structure(list(n = hi, power = power, power_target = power,
+                       power_achieved = f(hi), r0 = a$r0, r1 = a$r1, alpha = a$alpha,
+                       scale = scale, ha = ha, measure = x$.measure, estimand = "AUC",
+                       variance_src = "binormal", margins_src = a$margins),
+                  class = "corr_size")
+    }
+}
+
+## == End of 07_corrInfer_auc.R ================================================
