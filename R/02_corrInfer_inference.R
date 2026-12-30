@@ -369,7 +369,7 @@ test.corr_fit <- function(x, null = 0,
     # [0.32.7] OPEN-22. AUC, Harrell's C and Uno's C have no discrimination at
     # 0.5, not 0, and carry a logit SE.
     concordance <- isTRUE(x$.measure %in% c("auc_delong", "harrell_c", "uno_c"))
-    if (concordance && missing(null)) null <- 0.5
+    if (concordance && missing(null)) null <- x$.null %||% 0.5   # HUM: 1/K!
     if (!is.null(null_test) && !identical(x$.measure, "tau_b"))
         warning("null_test = applies to tau_b only; ignored.", call. = FALSE)
     if (is.na(x$.estimate %||% NA_real_))
@@ -461,7 +461,8 @@ test.corr_fit <- function(x, null = 0,
     if (concordance) {
         if (!(null > 0 && null < 1))
             stop("test(): null must lie between 0 and 1 for ", x$.measure,
-                 "; 0.5 means no discrimination.", call. = FALSE)
+                 "; ", signif(x$.null %||% 0.5, 3), " means no discrimination.",
+                 call. = FALSE)
         if (!has_z)
             stop("test(): this fit has no SE.", call. = FALSE)
         z_stat  <- (stats::qlogis(x$.estimate) - stats::qlogis(null)) / x$.z_se

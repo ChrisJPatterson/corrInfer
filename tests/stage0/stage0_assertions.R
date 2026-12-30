@@ -704,3 +704,111 @@ s0_assert("IND-HT-BOOT-DF", "auc_delong", "t_df", "ht_4", .ht_df(.v1, .hd$k), 1e
   "independent", "a bootstrap fit takes the same df (B-134)",
   quote(corr_auc(fx("ht_4")$S1, fx("ht_4")$k, estimand = "Hand-Till", score_type = "class",
                  method = "bootstrap", n_boot = 20)$.t_df))
+
+# B-99, B-24: HUM, one shared score and ordered classes. The reference lists every
+# set of one subject per class. In order counts 1, m tied classes count 1/m!, and
+# anything else 0 (Nakas & Yiannoutsos 2004, p. 3440). SEs are the jackknife again.
+.hum_ref <- function(s, k) {
+  g <- as.matrix(expand.grid(split(s, k)))
+  up <- rowSums(g[, -1, drop = FALSE] < g[, -ncol(g), drop = FALSE]) == 0
+  w <- apply(g[up, , drop = FALSE], 1, function(r) 1/prod(factorial(rle(r)$lengths)))
+  sum(w) / nrow(g) }
+tr_fixture("hum_3", { i <- 1:36; k <- c(rep(1L, 15), rep(2L, 11), rep(3L, 10))
+  list(k = k, s1 = round(((i * 7) %% 17)/17 + .3*k, 1),
+              s2 = round(((i * 5) %% 19)/19 + .15*k, 1)) })
+.ud3 <- fx("hum_3"); .uk <- .ud3$k
+.uj <- function(s) .ht_jv(function(i) .hum_ref(s[-i], .uk[-i]), .uk)
+.u1 <- .hum_ref(.ud3$s1, .uk); .uj1 <- .uj(.ud3$s1); .u1z <- sqrt(sum(.uj1)) / (.u1 * (1 - .u1))
+.udj <- .ht_jv(function(i) .hum_ref(.ud3$s1[-i], .uk[-i]) - .hum_ref(.ud3$s2[-i], .uk[-i]), .uk)
+.ud0 <- .u1 - .hum_ref(.ud3$s2, .uk)
+.uq <- function(s) bquote(with(fx("hum_3"), corr_auc(.(as.name(s)), k, estimand = "HUM")))
+s0_assert("IND-HUM", "auc_delong", "estimate", "hum_3", .u1, 1e-12, "independent",
+  "Nakas & Yiannoutsos 2004, eq. 3 with their tie rule, by listing every triple",
+  bquote(.(.uq("s1"))$.estimate))
+s0_assert("IND-HUM-SE", "auc_delong", "se", "hum_3", sqrt(sum(.uj1)), 1e-10, "independent",
+  "delete-one jackknife within classes", bquote(.(.uq("s1"))$.se))
+s0_assert("IND-HUM-CI", "auc_delong", "ci_lower", "hum_3",
+  plogis(qlogis(.u1) - qt(.975, .ht_df(.uj1, .uk)) * .u1z), 1e-10, "independent",
+  "logit interval, t cutoff with jackknife df", bquote(.(.uq("s1"))$.ci_lower))
+s0_assert("IND-HUM-P", "auc_delong", "p_value", "hum_3",
+  2 * pt(-abs(qlogis(.u1) - qlogis(1/6)) / .u1z, .ht_df(.uj1, .uk)), 1e-10, "independent",
+  "the null is 1/3!, not 1/2", bquote(.(.uq("s1"))$.p_value))
+s0_assert("IND-HUM-TEST-P", "auc_delong", "test_p", "hum_3",
+  2 * pt(-abs(qlogis(.u1) - qlogis(1/6)) / .u1z, .ht_df(.uj1, .uk)), 1e-10, "independent",
+  "test() with no null given also uses 1/3!", bquote(test(.(.uq("s1")))$p_value))
+s0_assert("IND-HUM-PAIRED-SE", "auc_delong", "paired_se", "hum_3", sqrt(sum(.udj)), 1e-10,
+  "independent", "jackknife of the difference",
+  bquote(compare(.(.uq("s1")), .(.uq("s2")), design = "paired")$.se))
+s0_assert("IND-HUM-PAIRED-P", "auc_delong", "p_value", "hum_3",
+  2 * pt(-abs(atanh(.ud0)) * (1 - .ud0^2) / sqrt(sum(.udj)), .ht_df(.udj, .uk)), 1e-10,
+  "independent", "paired difference, t cutoff with the difference's own df",
+  bquote(compare(.(.uq("s1")), .(.uq("s2")), design = "paired")$.p_value))
+s0_assert("IND-HUM-K2", "auc_delong", "estimate", "auc_uneq", .ua, 1e-12, "independent",
+  "with two classes HUM is the AUC, ties included",
+  quote(with(fx("auc_uneq"), corr_auc(s1, y, estimand = "HUM"))$.estimate))
+s0_assert("IND-HUM-ALL-TIED", "auc_delong", "estimate", "ht_4", 1/24, 1e-12, "independent",
+  "a constant score gives chance, 1/K!",
+  quote(corr_auc(rep(1, 80), fx("ht_4")$k, estimand = "HUM")$.estimate))
+
+# B-138: several records per person. Obuchowski (1997), Biometrics 53(2), Table 3:
+# 65 carotid arteries of 36 patients, two readers. Rows: left and right artery for
+# Reader 1, then for Reader 2; NA where one artery had no result.
+tr_fixture("mra_1997", { N <- NA
+  m <- matrix(c(87,79,87,83, 88,95,94,93, 100,68,100,79, 65,89,61,91, 97,100,97,100,
+    100,89,99,88,  77,N,77,N, 94,45,89,44, 89,-11,92,-17, 95,30,91,14, 95,10,95,-122,
+    100,19,100,-3,  N,75,N,75, 70,70,73,81, 26,86,27,93, 0,65,8,70, 6,100,23,100,
+    76,96,79,95, 44,100,55,100, 73,97,67,94, N,85,N,86, 58,100,60,99, -2,100,-2,100,
+    -3,0,-14,-11, 47,-94,-3,-90, -16,75,17,85, 5,-1,-22,-14, -6,N,-52,N, 37,47,38,35,
+    42,4,40,6, 55,55,23,45, 4,-13,-87,-65, 49,35,24,9, N,53,N,66, 2,N,-15,N,
+    -48,N,-78,N), ncol = 4, byrow = TRUE)
+  g <- rep(1:4, c(6, 6, 11, 13))                 # diseased: both, left, right, neither
+  d <- data.frame(id = rep(1:36, 2), r1 = c(m[, 1:2]), r2 = c(m[, 3:4]),
+                  y = as.integer(c(g %in% c(1, 2), g %in% c(1, 3))))
+  d[!is.na(d$r1), ] })
+# Equations (4) to (6) for any number of classes. ref(s, k) is the plain estimator;
+# a record's component is ref() with that record alone in its class.
+.cl_comp <- function(s, k, ref) vapply(seq_along(s), function(i) {
+  j <- k != k[i] | seq_along(s) == i; ref(s[j], k[j]) }, 0)
+.cl_var <- function(s, k, id, ref, s2 = NULL) {
+  e <- .cl_comp(s, k, ref) - ref(s, k)
+  if (!is.null(s2)) e <- e - (.cl_comp(s2, k, ref) - ref(s2, k))
+  P <- unique(id); cls <- sort(unique(k)); v <- 0
+  T <- sapply(cls, function(a) sapply(P, function(p) sum(e[id == p & k == a]) / sum(k == a)))
+  for (a in seq_along(cls)) { n <- length(unique(id[k == cls[a]])); v <- v + n/(n-1) * sum(T[, a]^2) }
+  for (a in seq_along(cls)) for (b in seq_along(cls)) if (a != b)
+    v <- v + length(P)/(length(P)-1) * sum(T[, a] * T[, b])
+  n <- sapply(cls, function(a) length(unique(id[k == a]))); w <- n/(n-1) * colSums(T^2)
+  c(se = sqrt(v), df = min(sum(w)^2 / sum(w^2/(n-1)), length(P) - 1)) }
+.md <- fx("mra_1997"); .mk <- .md$y + 1L
+.mq <- function(r) bquote(corr_auc(.(r), "y", data = fx("mra_1997"), id = "id"))
+for (.r in list(c("r1", .984, .011), c("r2", .985, .010))) {
+  s0_assert(paste0("PUB-CLUST-AUC-", .r[1]), "auc_delong", "estimate", "mra_1997",
+    as.numeric(.r[2]), 5.01e-4, "published", "Obuchowski 1997 p. 574, to three decimals",
+    bquote(.(.mq(.r[1]))$.estimate))
+  s0_assert(paste0("PUB-CLUST-SE-", .r[1]), "auc_delong", "se", "mra_1997",
+    as.numeric(.r[3]), 5.01e-4, "published", "Obuchowski 1997 p. 574, to three decimals",
+    bquote(.(.mq(.r[1]))$.se)) }
+s0_assert("PUB-CLUST-PAIRED-SE", "auc_delong", "paired_se", "mra_1997", .007, 5.01e-4,
+  "published", "Obuchowski 1997 p. 574, difference between readers",
+  bquote(compare(.(.mq("r1")), .(.mq("r2")), design = "paired")$.se))
+.mv <- .cl_var(.md$r1, .mk, .md$id, .ht_ref); .ma <- .ht_ref(.md$r1, .mk)
+s0_assert("IND-CLUST-SE", "auc_delong", "se", "mra_1997", .mv[["se"]], 1e-10,
+  "independent", "equation (4) coded with plain loops", bquote(.(.mq("r1"))$.se))
+s0_assert("IND-CLUST-CI", "auc_delong", "ci_lower", "mra_1997",
+  plogis(qlogis(.ma) - qt(.975, .mv[["df"]]) * .mv[["se"]] / (.ma * (1 - .ma))), 1e-10,
+  "independent", "logit interval, t cutoff, df at most people - 1",
+  bquote(.(.mq("r1"))$.ci_lower))
+s0_assert("IND-CLUST-PAIRED-SE", "auc_delong", "paired_se", "mra_1997",
+  .cl_var(.md$r1, .mk, .md$id, .ht_ref, .md$r2)[["se"]], 1e-10, "independent",
+  "equation (6) coded with plain loops",
+  bquote(compare(.(.mq("r1")), .(.mq("r2")), design = "paired")$.se))
+.cid <- ((seq_along(.uk) * 5) %% 13) + 1L        # 13 people, records in several classes
+s0_assert("IND-CLUST-HUM-SE", "auc_delong", "se", "hum_3",
+  .cl_var(.ud3$s1, .uk, .cid, .hum_ref)[["se"]], 1e-10, "independent",
+  "equation (4) with three classes, HUM",
+  bquote(corr_auc(fx("hum_3")$s1, fx("hum_3")$k, estimand = "HUM", id = .(.cid))$.se))
+s0_assert("IND-CLUST-HT-SE", "auc_delong", "se", "hum_3",
+  .cl_var(.ud3$s1, .uk, .cid, .ht_ref)[["se"]], 1e-10, "independent",
+  "equation (4) with three classes, Hand-Till",
+  bquote(corr_auc(fx("hum_3")$s1, fx("hum_3")$k, estimand = "Hand-Till",
+                  score_type = "shared", id = .(.cid))$.se))

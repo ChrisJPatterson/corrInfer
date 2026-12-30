@@ -770,6 +770,18 @@
                           ha        = c("two-sided","greater","less")) {
     ha <- match.arg(ha)
     .validate_two_fits(fit1, fit2, ".compare_two()")
+    # [0.32.13] AUC, Hand-Till M and HUM share a measure name but not a meaning,
+    # and HUM's chance value, 1/K!, changes with the number of classes.
+    if (identical(fit1$.measure, "auc_delong")) {
+        if (!identical(fit1$.estimand, fit2$.estimand))
+            stop("compare(): one fit is ", fit1$.estimand, " and the other ",
+                 fit2$.estimand, ", so they estimate different quantities.",
+                 call. = FALSE)
+        if (identical(fit1$.estimand, "HUM") &&
+            length(fit1$.n_class) != length(fit2$.n_class))
+            stop("compare(): HUMs with different numbers of classes are on ",
+                 "different scales.", call. = FALSE)
+    }
     # [0.32.10] Hand-Till M from a shared score and from class scores are
     # different quantities, so no design makes their difference meaningful.
     if (!identical(fit1$.score_type, fit2$.score_type) &&

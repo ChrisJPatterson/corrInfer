@@ -87,6 +87,25 @@ IND-AUC-UNEQ-CI	auc_delong	ci_lower	auc_uneq	0.657743196469261	1e-10	independent
 IND-AUC-UNEQ-PAIRED-P	auc_delong	p_value	auc_uneq	0.40996983895414	1e-10	independent	paired difference, same rule	NA	NA	NA	NA	pending
 IND-AUC-NEAR-EQUAL-CI	auc_delong	ci_lower	auc_uneq	0.668085870548943	1e-10	independent	16 against 45: still the normal cutoff	NA	NA	NA	NA	pending
 IND-HT-BOOT-DF	auc_delong	t_df	ht_4	55.4863897083694	1e-08	independent	a bootstrap fit takes the same df (B-134)	NA	NA	NA	NA	pending
+IND-HUM	auc_delong	estimate	hum_3	0.521313131313131	1e-12	independent	Nakas & Yiannoutsos 2004, eq. 3 with their tie rule, by listing every triple	NA	NA	NA	NA	pending
+IND-HUM-SE	auc_delong	se	hum_3	0.100653208049876	1e-10	independent	delete-one jackknife within classes	NA	NA	NA	NA	pending
+IND-HUM-CI	auc_delong	ci_lower	hum_3	0.32114369987192	1e-10	independent	logit interval, t cutoff with jackknife df	NA	NA	NA	NA	pending
+IND-HUM-P	auc_delong	p_value	hum_3	0.000333342513459436	1e-10	independent	the null is 1/3!, not 1/2	NA	NA	NA	NA	pending
+IND-HUM-TEST-P	auc_delong	test_p	hum_3	0.000333342513459436	1e-10	independent	test() with no null given also uses 1/3!	NA	NA	NA	NA	pending
+IND-HUM-PAIRED-SE	auc_delong	paired_se	hum_3	0.139167229832923	1e-10	independent	jackknife of the difference	NA	NA	NA	NA	pending
+IND-HUM-PAIRED-P	auc_delong	p_value	hum_3	0.195805379116238	1e-10	independent	paired difference, t cutoff with the difference's own df	NA	NA	NA	NA	pending
+IND-HUM-K2	auc_delong	estimate	auc_uneq	0.813333333333333	1e-12	independent	with two classes HUM is the AUC, ties included	NA	NA	NA	NA	pending
+IND-HUM-ALL-TIED	auc_delong	estimate	ht_4	0.0416666666666667	1e-12	independent	a constant score gives chance, 1/K!	NA	NA	NA	NA	pending
+PUB-CLUST-AUC-r1	auc_delong	estimate	mra_1997	0.984	0.000501	published	Obuchowski 1997 p. 574, to three decimals	NA	NA	NA	NA	pending
+PUB-CLUST-SE-r1	auc_delong	se	mra_1997	0.011	0.000501	published	Obuchowski 1997 p. 574, to three decimals	NA	NA	NA	NA	pending
+PUB-CLUST-AUC-r2	auc_delong	estimate	mra_1997	0.985	0.000501	published	Obuchowski 1997 p. 574, to three decimals	NA	NA	NA	NA	pending
+PUB-CLUST-SE-r2	auc_delong	se	mra_1997	0.01	0.000501	published	Obuchowski 1997 p. 574, to three decimals	NA	NA	NA	NA	pending
+PUB-CLUST-PAIRED-SE	auc_delong	paired_se	mra_1997	0.007	0.000501	published	Obuchowski 1997 p. 574, difference between readers	NA	NA	NA	NA	pending
+IND-CLUST-SE	auc_delong	se	mra_1997	0.0108362874943653	1e-10	independent	equation (4) coded with plain loops	NA	NA	NA	NA	pending
+IND-CLUST-CI	auc_delong	ci_lower	mra_1997	0.93864920630881	1e-10	independent	logit interval, t cutoff, df at most people - 1	NA	NA	NA	NA	pending
+IND-CLUST-PAIRED-SE	auc_delong	paired_se	mra_1997	0.00657687458986318	1e-10	independent	equation (6) coded with plain loops	NA	NA	NA	NA	pending
+IND-CLUST-HUM-SE	auc_delong	se	hum_3	0.111552629777154	1e-10	independent	equation (4) with three classes, HUM	NA	NA	NA	NA	pending
+IND-CLUST-HT-SE	auc_delong	se	hum_3	0.0513882420697086	1e-10	independent	equation (4) with three classes, Hand-Till	NA	NA	NA	NA	pending
 SE-ID-PEARSON	pearson	se	xy_se	1	1e-08	identity	delta method: .z_se == .se * |dg/dtheta| at theta = .estimate	NA	NA	NA	NA	pending
 SE-ID-SPEARMAN	spearman	se	xy_se	1	1e-08	identity	delta method: .z_se == .se * |dg/dtheta| at theta = .estimate	NA	NA	NA	NA	pending
 SE-ID-TAU-B	tau_b	se	xy_se_ord	1	1e-08	identity	delta method: .z_se == .se * |dg/dtheta| at theta = .estimate	NA	NA	NA	NA	pending

@@ -37,7 +37,9 @@
 #'     vectors directly to the measure-specific function.
 #'   * **`"auc_delong"`**: `data[[1]]` is the score and `data[[2]]` the
 #'     two-class label. For three or more classes add
-#'     `estimand = "Hand-Till"` and `score_type`; see [corr_auc()].
+#'     `estimand = "Hand-Till"` and `score_type`, or, for ordered classes,
+#'     `estimand = "HUM"`. Give `id` when people have several records; see
+#'     [corr_auc()].
 #'   * **Three-vector measures** (`"partial_r"`, `"semi_partial_r"`,
 #'     `"harrell_c"`, `"uno_c"`): a list where `data[[1]]`,
 #'     `data[[2]]`, `data[[3]]` are the required inputs.

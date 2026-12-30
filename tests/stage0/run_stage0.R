@@ -18,7 +18,16 @@ args    <- commandArgs(trailingOnly = TRUE)
 getarg  <- function(flag, default) {
   i <- match(flag, args); if (is.na(i) || i == length(args)) default else args[i + 1L]
 }
-LIB <- getarg("--lib", Sys.getenv("R_LIBS_USER", .libPaths()[1]))
+# [0.32.13] Without --lib, use the copy that R itself would load. R_LIBS_USER alone
+# missed a package installed in the main library, as on a default Mac install.
+LIB <- getarg("--lib", NULL)
+if (is.null(LIB)) {
+  found <- find.package("corrInfer", lib.loc = .libPaths(), quiet = TRUE)
+  if (!length(found)) stop("corrInfer not installed in any of:\n  ",
+      paste(.libPaths(), collapse = "\n  "),
+      "\nBuild and install before running Stage 0.", call. = FALSE)
+  LIB <- dirname(found[1L])
+}
 OUT <- getarg("--out", "results/stage0")
 HERE <- tryCatch(dirname(normalizePath(sub("^--file=", "", grep("^--file=",
           commandArgs(FALSE), value = TRUE)[1]))), error = function(e) ".")

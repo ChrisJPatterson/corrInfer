@@ -629,12 +629,12 @@ corr_uno <- function(time, status, risk, data=NULL, tau=NULL, alpha=0.05,
 #' Difference of two estimates on the same subjects, from influence values
 #'
 #' Both fits store in .h1_A values psi with SE = sqrt(sum(psi^2)). Serves
-#' Harrell's C, Uno's C and Hand-Till M. df = Inf gives the normal cutoff.
+#' Harrell's C, Uno's C, Hand-Till M and HUM. df = Inf gives the normal cutoff.
 #' @noRd
-.paired_influence <- function(fit1, fit2, alpha, ha, method, df=Inf) {
+.paired_influence <- function(fit1, fit2, alpha, ha, method, df=Inf, SE=NULL) {
     psi1 <- fit1$.h1_A;  psi2 <- fit2$.h1_A
     est  <- fit1$.estimate - fit2$.estimate
-    SE   <- sqrt(sum((psi1 - psi2)^2))
+    if (is.null(SE)) SE <- sqrt(sum((psi1 - psi2)^2))
     z_se <- if (!is.na(SE) && SE > 0 && abs(est) < 1) SE / (1 - est^2) else NA_real_
     za2  <- qt(1 - alpha/2, df)
     p    <- switch(ha,
@@ -675,10 +675,12 @@ corr_uno <- function(time, status, risk, data=NULL, tau=NULL, alpha=0.05,
         if (!isTRUE(m %in% c("auc_delong","harrell_c","uno_c")))
             return(.print_corr_fit_pre_surv(x, digits=digits, ...))
 
-        ht  <- identical(x$.estimand, "Hand-Till M")
+        hum <- identical(x$.estimand, "HUM")
+        ht  <- hum || identical(x$.estimand, "Hand-Till M")
         lbl <- switch(m,
             "auc_delong" = paste0(
-                if (ht) sprintf("Hand-Till M, %s score%s", x$.score_type,
+                if (hum) sprintf("HUM, %d ordered classes", length(x$.n_class))
+                else if (ht) sprintf("Hand-Till M, %s score%s", x$.score_type,
                                 if (x$.score_type == "class") "s" else "") else "AUC",
                 "  \u00b7  ", if (identical(x$.method, "bootstrap")) "bootstrap"
                 else if (ht) "DeLong-type" else "DeLong", " SE"),
@@ -694,6 +696,9 @@ corr_uno <- function(time, status, risk, data=NULL, tau=NULL, alpha=0.05,
                         x$.n0, x$.negative %||% "controls"))
         else
             cat(sprintf("  n = %d  (n_events = %d)\n\n", x$.n, x$.n_ev %||% NA))
+        if (!is.null(x$.cluster))
+            cat(sprintf("  Records from %d people; the SE allows for repeats\n\n",
+                        x$.n_cluster))
         cat(sprintf("  Estimate : %.*f\n", digits, x$.estimate))
         if (isTRUE(m == "uno_c") && !is.na(x$.tau %||% NA_real_))
             cat(sprintf("  tau      : %.4f  (truncation time)\n", x$.tau))
@@ -706,9 +711,13 @@ corr_uno <- function(time, status, risk, data=NULL, tau=NULL, alpha=0.05,
         if (!is.null(x$.t_df))
             cat(sprintf("  t cutoff : df = %.1f\n", x$.t_df))
         if (!is.na(x$.p_value))
-            cat(sprintf("  p-value  : %s  (H\u2080: %s = 0.5)\n",
+            cat(sprintf("  p-value  : %s  (H\u2080: %s = %s)\n",
                         formatC(x$.p_value, format="g", digits=digits+1L),
-                        if (ht) "M" else if (m == "auc_delong") "AUC" else "C"))
+                        if (hum) "HUM" else if (ht) "M" else if (m == "auc_delong") "AUC" else "C",
+                        if (hum) sprintf("%.*f", digits, x$.null) else "0.5"))
+        if (hum)
+            cat(sprintf("  Chance   : %.*f (1/%d!). HUM is %.1f times chance.\n",
+                        digits, x$.null, length(x$.n_class), x$.estimate / x$.null))
         if (ht) {
             cat("\n  Pairwise AUC\n")
             cat(sprintf("    %s vs %s : %.*f\n", x$.pairwise$class_1,
@@ -797,6 +806,7 @@ tidy.corr_fit <- function(x, ...,
             base$r_rb <- x$.r_rb %||% NA_real_
             base$score_type <- x$.score_type %||% NA_character_
             base$t_df <- x$.t_df %||% NA_real_
+            base$n_cluster <- x$.n_cluster %||% NA_integer_
         }
         if (isTRUE(x$.measure == "harrell_c"))  base$n_pairs <- x$.n_pairs %||% NA_integer_
         if (isTRUE(x$.measure == "uno_c"))      base$tau <- x$.tau %||% NA_real_
