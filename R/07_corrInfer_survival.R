@@ -676,13 +676,20 @@ corr_uno <- function(time, status, risk, data=NULL, tau=NULL, alpha=0.05,
             return(.print_corr_fit_pre_surv(x, digits=digits, ...))
 
         hum <- identical(x$.estimand, "HUM")
-        ht  <- hum || identical(x$.estimand, "Hand-Till M")
+        ovr <- !is.null(x$.per_class)
+        ht  <- hum || ovr || identical(x$.estimand, "Hand-Till M")
         lbl <- switch(m,
             "auc_delong" = paste0(
                 if (hum) sprintf("HUM, %d ordered classes", length(x$.n_class))
+                else if (!is.null(x$.person_auc)) "Within-person AUC"
+                else if (ovr) sprintf("%s AUC, one class against the rest",
+                                      c(macro = "Macro-average", weighted =
+                                        "Frequency-weighted average", micro =
+                                        "Micro-average")[sub("-OVR", "", x$.estimand)])
                 else if (ht) sprintf("Hand-Till M, %s score%s", x$.score_type,
                                 if (x$.score_type == "class") "s" else "") else "AUC",
                 "  \u00b7  ", if (identical(x$.method, "bootstrap")) "bootstrap"
+                else if (!is.null(x$.person_auc)) "between-person"
                 else if (ht) "DeLong-type" else "DeLong", " SE"),
             "harrell_c"  = "Harrell's C  \u00b7  DeLong concordance SE",
             "uno_c"      = "Uno's C (IPCW)  \u00b7  sandwich SE")
@@ -696,7 +703,10 @@ corr_uno <- function(time, status, risk, data=NULL, tau=NULL, alpha=0.05,
                         x$.n0, x$.negative %||% "controls"))
         else
             cat(sprintf("  n = %d  (n_events = %d)\n\n", x$.n, x$.n_ev %||% NA))
-        if (!is.null(x$.cluster))
+        if (!is.null(x$.person_auc))
+            cat(sprintf("  %d people, %d with records in both classes\n\n",
+                        x$.n_cluster, x$.n_used))
+        else if (!is.null(x$.cluster))
             cat(sprintf("  Records from %d people; the SE allows for repeats\n\n",
                         x$.n_cluster))
         cat(sprintf("  Estimate : %.*f\n", digits, x$.estimate))
@@ -713,12 +723,21 @@ corr_uno <- function(time, status, risk, data=NULL, tau=NULL, alpha=0.05,
         if (!is.na(x$.p_value))
             cat(sprintf("  p-value  : %s  (H\u2080: %s = %s)\n",
                         formatC(x$.p_value, format="g", digits=digits+1L),
-                        if (hum) "HUM" else if (ht) "M" else if (m == "auc_delong") "AUC" else "C",
-                        if (hum) sprintf("%.*f", digits, x$.null) else "0.5"))
+                        if (hum) "HUM" else if (ovr) "AUC" else if (ht) "M" else if (m == "auc_delong") "AUC" else "C",
+                        if (hum || !is.null(x$.null_se)) sprintf("%.*f", digits, x$.null)
+                        else "0.5"))
         if (hum)
             cat(sprintf("  Chance   : %.*f (1/%d!). HUM is %.1f times chance.\n",
                         digits, x$.null, length(x$.n_class), x$.estimate / x$.null))
-        if (ht) {
+        if (!is.null(x$.null_se))
+            cat(sprintf("  Chance   : %.*f, estimated for these scores and class sizes\n",
+                        digits, x$.null))
+        if (ovr) {
+            cat("\n  AUC against the rest\n")
+            cat(sprintf("    %s : %.*f\n", x$.per_class$class, digits,
+                        x$.per_class$AUC), sep = "")
+            cat("  Depends on how common each class is in this sample.\n")
+        } else if (ht) {
             cat("\n  Pairwise AUC\n")
             cat(sprintf("    %s vs %s : %.*f\n", x$.pairwise$class_1,
                         x$.pairwise$class_2, digits, x$.pairwise$AUC), sep = "")
@@ -808,8 +827,18 @@ tidy.corr_fit <- function(x, ...,
             base$t_df <- x$.t_df %||% NA_real_
             base$n_cluster <- x$.n_cluster %||% NA_integer_
         }
+        if (!is.null(x$.n_used)) base$n_used <- x$.n_used
         if (isTRUE(x$.measure == "harrell_c"))  base$n_pairs <- x$.n_pairs %||% NA_integer_
         if (isTRUE(x$.measure == "uno_c"))      base$tau <- x$.tau %||% NA_real_
+    }
+    if (isTRUE(x$.measure == "brier")) {
+        base$brier <- x$.brier$score;  base$reference <- x$.brier$reference
+        base$skill <- x$.brier$skill;  base$t_df <- x$.t_df %||% NA_real_
+        base$at <- x$.at %||% NA_real_;  base$n_cluster <- x$.n_cluster %||% NA_integer_
+    }
+    if (isTRUE(x$.measure == "repeated_r")) {
+        base$n_cluster <- x$.n_cluster;  base$n_used <- x$.n_used
+        base$t_df <- x$.t_df %||% NA_real_
     }
     base
 }

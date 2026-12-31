@@ -106,6 +106,40 @@ IND-CLUST-CI	auc_delong	ci_lower	mra_1997	0.93864920630881	1e-10	independent	log
 IND-CLUST-PAIRED-SE	auc_delong	paired_se	mra_1997	0.00657687458986318	1e-10	independent	equation (6) coded with plain loops	NA	NA	NA	NA	pending
 IND-CLUST-HUM-SE	auc_delong	se	hum_3	0.111552629777154	1e-10	independent	equation (4) with three classes, HUM	NA	NA	NA	NA	pending
 IND-CLUST-HT-SE	auc_delong	se	hum_3	0.0513882420697086	1e-10	independent	equation (4) with three classes, Hand-Till	NA	NA	NA	NA	pending
+PUB-REP-WITHIN	repeated_r	estimate	ba_1995	-0.51	0.00501	published	Bland & Altman 1995 p. 446	NA	NA	NA	NA	pending
+PUB-REP-WITHIN-F	repeated_r	F	ba_1995	13.1	0.05	published	Bland & Altman 1995 table II, F on 1 and 38 df: r^2 df / (1 - r^2)	NA	NA	NA	NA	pending
+PUB-REP-MEANS	repeated_r	estimate	ba_1995	0.08	0.00501	published	Bland & Altman 1995, BMJ 310:633, from the means in their table	NA	NA	NA	NA	pending
+IND-REP-EST-WITHIN	repeated_r	estimate	ba_1995	-0.506769742233063	1e-10	independent	linear models and covariance components	NA	NA	NA	NA	pending
+IND-REP-ZSE-WITHIN	repeated_r	z_se	ba_1995	0.380168607030449	1e-09	independent	refitted with each person left out	NA	NA	NA	NA	pending
+IND-REP-EST-BETWEEN	repeated_r	estimate	ba_1995	0.105945200417977	1e-10	independent	linear models and covariance components	NA	NA	NA	NA	pending
+IND-REP-ZSE-BETWEEN	repeated_r	z_se	ba_1995	1.02544124866672	1e-09	independent	refitted with each person left out	NA	NA	NA	NA	pending
+IND-REP-EST-MEANS	repeated_r	estimate	ba_1995	0.0697585801614377	1e-10	independent	linear models and covariance components	NA	NA	NA	NA	pending
+IND-REP-ZSE-MEANS	repeated_r	z_se	ba_1995	0.903172643147215	1e-09	independent	refitted with each person left out	NA	NA	NA	NA	pending
+IND-REP-DELTA-CI	repeated_r	ci_upper	ba_1995	-0.231863119756677	1e-10	independent	rmcorr interval: Fisher z with df 38, SE 1/sqrt(df - 1)	NA	NA	NA	NA	pending
+ID-REP-UNITS	repeated_r	paired_estimate	ba_1995	0	1e-12	identity	correlation does not depend on units	NA	NA	NA	NA	pending
+IND-REP-PAIRED-SE	repeated_r	paired_se	ba_1995	0.0638094954058672	1e-09	independent	refitted with each person left out	NA	NA	NA	NA	pending
+IND-WITHIN-AUC	auc_delong	estimate	mra_1997	0.964285714285714	1e-12	independent	mean of each person's AUC, coded with outer()	NA	NA	NA	NA	pending
+IND-WITHIN-AUC-SE	auc_delong	se	hum_3	0.0390323721684643	1e-12	independent	sd / sqrt(people) of each person's AUC	NA	NA	NA	NA	pending
+IND-OVR-MACRO	auc_delong	estimate	ovr_4	0.835417333053	1e-11	independent	scikit-learn 1.9.1 roc_auc_score on the indicator matrix	NA	NA	NA	NA	pending
+IND-OVR-SE-MACRO	auc_delong	se	ovr_4	0.0404443641479367	1e-10	independent	influence coded with plain loops	NA	NA	NA	NA	pending
+IND-OVR-WEIGHTED	auc_delong	estimate	ovr_4	0.849022727273	1e-11	independent	scikit-learn 1.9.1 roc_auc_score on the indicator matrix	NA	NA	NA	NA	pending
+IND-OVR-SE-WEIGHTED	auc_delong	se	ovr_4	0.0385202377454164	1e-10	independent	influence coded with plain loops	NA	NA	NA	NA	pending
+IND-OVR-MICRO	auc_delong	estimate	ovr_4	0.846898148148	1e-11	independent	scikit-learn 1.9.1 roc_auc_score on the indicator matrix	NA	NA	NA	NA	pending
+IND-OVR-SE-MICRO	auc_delong	se	ovr_4	0.0337012396228177	1e-10	independent	influence coded with plain loops	NA	NA	NA	NA	pending
+IND-OVR-CHANCE	auc_delong	null	ovr_4	0.531284722222222	1e-12	independent	class frequencies and pairs of score columns, coded directly	NA	NA	NA	NA	pending
+IND-OVR-CHANCE-CONSTANT	auc_delong	estimate	ovr_const	0.8	1e-12	independent	everyone predicted the class frequencies .7, .2, .1: chance is not .5	NA	NA	NA	NA	pending
+ID-OVR-K2	auc_delong	se	ovr_4	0	1e-12	identity	with two classes, macro one-vs-rest is Hand-Till	NA	NA	NA	NA	pending
+PUB-BRIER-T1	brier	estimate	brier_1950	0.19	1e-12	published	Brier 1950 p.2, table 1	NA	NA	NA	NA	pending
+PUB-BRIER-CLIM	brier	estimate	brier_1950	0.44	1e-12	published	Brier 1950 p.2, .2 on every occasion	NA	NA	NA	NA	pending
+PUB-BRIER-REF	brier	null	brier_1950	0.42	1e-12	published	Brier 1950 p.2 eq (4), the best constant forecast	NA	NA	NA	NA	pending
+IND-BRIER-SKILL	brier	estimate	ovr_4	0.235580406630341	1e-12	independent	definition coded with loops	NA	NA	NA	NA	pending
+IND-BRIER-SKILL-SE	brier	se	ovr_4	0.0930411970962673	1e-10	independent	log(1 - skill), refitted without each subject	NA	NA	NA	NA	pending
+IND-BRIER-SCORE-SE	brier	se	ovr_4	0.0837072681714313	1e-10	independent	log(score), refitted without each subject	NA	NA	NA	NA	pending
+IND-BRIER-ID-SE	brier	se	ovr_4	0.0813137688599969	1e-10	independent	20 people, 3 records each, refitted without each person	NA	NA	NA	NA	pending
+IND-BRIER-SURV	brier	estimate	brier_surv	0.2129988663	1e-09	independent	survival::brier() 3.8-9	NA	NA	NA	NA	pending
+IND-BRIER-SURV-R2	brier	estimate	brier_surv	0.147639878	1e-09	independent	survival::brier() 3.8-9, rsquared	NA	NA	NA	NA	pending
+IND-BRIER-SURV-SE	brier	se	brier_surv	0.12096548334632	1e-10	independent	log(1 - skill), refitted without each person	NA	NA	NA	NA	pending
+ID-BRIER-SURV-K2	brier	se	brier_1950	0	1e-12	identity	nobody censored: the survival score is the two-class score	NA	NA	NA	NA	pending
 SE-ID-PEARSON	pearson	se	xy_se	1	1e-08	identity	delta method: .z_se == .se * |dg/dtheta| at theta = .estimate	NA	NA	NA	NA	pending
 SE-ID-SPEARMAN	spearman	se	xy_se	1	1e-08	identity	delta method: .z_se == .se * |dg/dtheta| at theta = .estimate	NA	NA	NA	NA	pending
 SE-ID-TAU-B	tau_b	se	xy_se_ord	1	1e-08	identity	delta method: .z_se == .se * |dg/dtheta| at theta = .estimate	NA	NA	NA	NA	pending
@@ -163,7 +197,7 @@ H1-LENGTH-PEARSON	pearson	h1	xy_se	1	1e-12	identity	one influence score per obse
 H1-CENTERED-SPEARMAN	spearman	h1	xy_se	0	1e-09	identity	influence scores centred; .h1_A requires method = 'Hawkins'	NA	NA	NA	NA	pending
 H1-PRESENT-MCC-HAWKINS	mcc	h1	tab_3x3_a	1	1e-12	identity	method='Hawkins' must populate .h1_A or compare() paired silently falls back	NA	NA	NA	NA	pending
 DEFAULT-PATH-ALL-MEASURES	<all>	method	default_path_sweep	0	0.5	identity	corr()'s documented default must resolve to a real method with a finite SE, for every measure	NA	NA	NA	NA	pending
-PAIRED-HAWKINS-REGISTRY	<compare>	dispatch	registry	20	0.5	identity	every measure shipping a paired-Hawkins handler must have it reachable	NA	NA	NA	NA	pending
+PAIRED-HAWKINS-REGISTRY	<compare>	dispatch	registry	22	0.5	identity	every measure shipping a paired-Hawkins handler must have it reachable	NA	NA	NA	NA	pending
 PAIRED-HAWKINS-DISPATCH	pearson	dispatch	xy_se	1	1e-12	identity	compare(design='paired', method='Hawkins') must reach the registered handler	NA	NA	NA	NA	pending
 PAIRED-HAWKINS-REPORTS-METHOD	pearson	dispatch	xy_se	1	1e-12	identity	compare(paired, Hawkins) must REPORT 'Hawkins', not the handler's own name	NA	NA	NA	NA	pending
 PAIRED-HAWKINS-KEEPS-IMPL	pearson	dispatch	xy_se	1	1e-12	identity	compare(paired, Hawkins) must record the serving handler in .method_impl	NA	NA	NA	NA	pending

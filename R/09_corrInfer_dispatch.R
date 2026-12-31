@@ -17,7 +17,7 @@
 
 #' Fit a correlation coefficient \u2014 unified entry point
 #'
-#' Estimates any of the 30 supported correlation measures and returns a
+#' Estimates any of the supported correlation measures and returns a
 #' `corr_fit` object carrying the point estimate, standard error, confidence
 #' interval, p-value, and all intermediate quantities needed by downstream
 #' generics (`ci()`, `test()`, `compare()`, `breakdown()`, `power()`,
@@ -38,11 +38,18 @@
 #'   * **`"auc_delong"`**: `data[[1]]` is the score and `data[[2]]` the
 #'     two-class label. For three or more classes add
 #'     `estimand = "Hand-Till"` and `score_type`, or, for ordered classes,
-#'     `estimand = "HUM"`. Give `id` when people have several records; see
+#'     `estimand = "HUM"`; for one-vs-rest averages, `"macro-OVR"`,
+#'     `"weighted-OVR"` or `"micro-OVR"`. Give `id` when people have several records; see
 #'     [corr_auc()].
 #'   * **Three-vector measures** (`"partial_r"`, `"semi_partial_r"`,
 #'     `"harrell_c"`, `"uno_c"`): a list where `data[[1]]`,
 #'     `data[[2]]`, `data[[3]]` are the required inputs.
+#'   * **`"repeated_r"`**: for several records per person, a list of x, y and
+#'     the person id. Add `estimand = "within"` (default), `"between"` or
+#'     `"means"`; see [corr_repeated()].
+#'   * **`"brier"`**: a list of predicted probabilities and labels, see
+#'     [corr_brier()]; or of time, status and predicted survival, with `at`, see
+#'     [corr_brier_surv()].
 #'   * **`"polychoric"`**: a data frame, a two-element list, or a raw
 #'     contingency table; or pass `tab=` directly.
 #'   * **`"icc"`**: a data frame in wide format (subjects \u00d7 raters).
@@ -54,7 +61,8 @@
 #'   `"polyserial"`, `"point_biserial"`, `"biserial"`, `"rank_biserial"`,
 #'   `"eta"`, `"eta_sq"`, `"pearson"`, `"partial_r"`, `"semi_partial_r"`,
 #'   `"icc"`, `"ccc"`, `"blomqvist"`, `"hoeffding_d"`, `"dcor"`,
-#'   `"auc_delong"`, `"harrell_c"`, `"uno_c"`.
+#'   `"auc_delong"`, `"harrell_c"`, `"uno_c"`,
+#'   `"repeated_r"`, `"brier"`.
 #' @param transform Variance-stabilising transform for CI construction:
 #'   `"auto"` (default), `"atanh"` (measures on -1 to 1),
 #'   `"logit"` (measures on 0 to 1), or `"none"` (raw scale).
@@ -122,7 +130,9 @@ corr <- function(data = NULL, ..., measure = "mcc",
         "dcor",
         "auc_delong",
         "harrell_c",
-        "uno_c"
+        "uno_c",
+        "repeated_r",
+        "brier"
     ))
 
     switch(measure,
@@ -181,6 +191,12 @@ corr <- function(data = NULL, ..., measure = "mcc",
         eta            = corr_eta(data[[1L]], data[[2L]], estimand = "eta", method = method, ...),
         eta_sq         = corr_eta(data[[1L]], data[[2L]], method = method, ...),
         pearson        = corr_pearson(data[[1L]], data[[2L]], method = method, ...),
+        repeated_r     = corr_repeated(data[[1L]], data[[2L]], data[[3L]], method = method, ...),
+        brier          = if (length(data) > 2L && !is.data.frame(data[[1L]]) &&
+                             !is.matrix(data[[1L]]))
+                             corr_brier_surv(data[[1L]], data[[2L]], data[[3L]],
+                                             method = method, ...)
+                         else corr_brier(data[[1L]], data[[2L]], method = method, ...),
         partial_r      = corr_partial(data[[1L]], data[[2L]], data[[3L]], method = method, ...),
         semi_partial_r = corr_semi_partial(data[[1L]], data[[2L]], data[[3L]], method = method, ...),
 

@@ -812,3 +812,235 @@ s0_assert("IND-CLUST-HT-SE", "auc_delong", "se", "hum_3",
   "equation (4) with three classes, Hand-Till",
   bquote(corr_auc(fx("hum_3")$s1, fx("hum_3")$k, estimand = "Hand-Till",
                   score_type = "shared", id = .(.cid))$.se))
+
+
+## == [0.32.15] Several records per person: within, between, means ============
+## Data: Bland & Altman 1995, BMJ 310:446, table I (pH and Paco2, 8 subjects).
+tr_fixture("ba_1995", data.frame(
+  id = rep(1:8, c(4, 4, 9, 5, 8, 6, 3, 8)),
+  ph = c(6.68,6.53,6.43,6.33, 6.85,7.06,7.13,7.17, 7.40,7.42,7.41,7.37,7.34,7.35,7.28,
+    7.30,7.34, 7.36,7.33,7.29,7.30,7.35, 7.35,7.30,7.30,7.37,7.27,7.28,7.32,7.32,
+    7.38,7.30,7.29,7.33,7.31,7.33, 6.86,6.94,6.92, 7.19,7.29,7.21,7.25,7.20,7.19,6.77,6.82),
+  co = c(3.97,4.12,4.09,3.97, 5.27,5.37,5.41,5.44, 5.67,3.64,4.32,4.73,4.96,5.04,5.22,
+    4.82,5.07, 5.67,5.10,5.53,4.75,5.51, 4.28,4.44,4.32,3.23,4.46,4.72,4.75,4.99,
+    4.78,4.73,5.12,4.93,5.03,4.93, 6.85,6.44,6.52, 5.28,4.56,4.34,4.32,4.41,3.69,6.09,5.58)))
+.bd <- fx("ba_1995")
+.bq <- function(e) bquote(corr_repeated("ph", "co", "id", data = fx("ba_1995"),
+                                        estimand = .(e)))
+# Reference estimates: linear models and plain covariance components.
+.rep_ref <- function(d, e) { g <- factor(d$id); n <- tabulate(g); mx <- tapply(d$ph, g, mean)
+  my <- tapply(d$co, g, mean)
+  if (e == "within") { j <- n[g] > 1; a <- anova(lm(ph ~ g + co, d[j, ])); s <- a[["Sum Sq"]]
+    return(sign(coef(lm(ph ~ co + g, d))[["co"]]) * sqrt(s[2] / (s[2] + s[3]))) }
+  if (e == "means") return(cov.wt(cbind(mx, my), n / sum(n), cor = TRUE)$cor[1, 2])
+  B <- cov.wt(cbind(mx, my), n / sum(n), method = "ML")$cov * sum(n) / (nlevels(g) - 1)
+  R <- cbind(d$ph - mx[g], d$co - my[g]); cov2cor(B - crossprod(R) / (sum(n) - nlevels(g)))[1, 2] }
+.rep_loo <- function(e) { r <- .rep_ref(.bd, e)
+  z <- sapply(1:8, function(i) atanh(.rep_ref(.bd[.bd$id != i, ], e)))
+  c(est = r, z_se = sqrt(7 / 8 * sum((z - mean(z))^2))) }
+s0_assert("PUB-REP-WITHIN", "repeated_r", "estimate", "ba_1995", -.51, 5.01e-3,
+  "published", "Bland & Altman 1995 p. 446", bquote(.(.bq("within"))$.estimate))
+s0_assert("PUB-REP-WITHIN-F", "repeated_r", "F", "ba_1995", 13.1, .05,
+  "published", "Bland & Altman 1995 table II, F on 1 and 38 df: r^2 df / (1 - r^2)",
+  bquote(local({ r <- .(.bq("within"))$.estimate; r^2 * 38 / (1 - r^2) })))
+# Their 0.08 comes from means rounded to two decimals, as printed in their table; the
+# unrounded data give 0.070.
+s0_assert("PUB-REP-MEANS", "repeated_r", "estimate", "ba_1995", .08, 5.01e-3,
+  "published", "Bland & Altman 1995, BMJ 310:633, from the means in their table",
+  quote(local({ m <- c(4, 4, 9, 5, 8, 6, 3, 8)
+    corr_repeated(rep(c(6.49, 7.05, 7.36, 7.33, 7.31, 7.32, 6.91, 7.12), m),
+                  rep(c(4.04, 5.37, 4.83, 5.31, 4.40, 4.92, 6.60, 4.78), m),
+                  rep(1:8, m), estimand = "means")$.estimate })))
+for (.e in c("within", "between", "means")) { .v <- .rep_loo(.e)
+  s0_assert(paste0("IND-REP-EST-", toupper(.e)), "repeated_r", "estimate", "ba_1995",
+    .v[["est"]], 1e-10, "independent", "linear models and covariance components",
+    bquote(.(.bq(.e))$.estimate))
+  s0_assert(paste0("IND-REP-ZSE-", toupper(.e)), "repeated_r", "z_se", "ba_1995",
+    .v[["z_se"]], 1e-9, "independent", "refitted with each person left out",
+    bquote(.(.bq(.e))$.z_se)) }
+s0_assert("IND-REP-DELTA-CI", "repeated_r", "ci_upper", "ba_1995",
+  tanh(atanh(.rep_ref(.bd, "within")) + qnorm(.975) / sqrt(47 - 8 - 2)), 1e-10,
+  "independent", "rmcorr interval: Fisher z with df 38, SE 1/sqrt(df - 1)",
+  bquote(corr_repeated("ph", "co", "id", data = fx("ba_1995"), method = "delta")$.ci_upper))
+s0_assert("ID-REP-UNITS", "repeated_r", "paired_estimate", "ba_1995", 0, 1e-12,
+  "identity", "correlation does not depend on units",
+  quote(local({ d <- fx("ba_1995")
+    corr_repeated(d$ph, d$co, d$id)$.estimate -
+      corr_repeated(3 * d$ph + 2, d$co / 7, d$id)$.estimate })))
+s0_assert("IND-REP-PAIRED-SE", "repeated_r", "paired_se", "ba_1995", {
+  .bd2 <- transform(.bd, ph = ph + .05 * sin(seq_along(ph))); .z <- function(d) sapply(1:8,
+    function(i) atanh(.rep_ref(d[d$id != i, ], "within")))
+  .u <- (1 - .rep_ref(.bd, "within")^2) * scale(.z(.bd), scale = FALSE) -
+        (1 - .rep_ref(.bd2, "within")^2) * scale(.z(.bd2), scale = FALSE)
+  sqrt(7 / 8 * sum(.u^2)) }, 1e-9, "independent", "refitted with each person left out",
+  quote(local({ d <- fx("ba_1995"); p2 <- d$ph + .05 * sin(seq_along(d$ph))
+    compare(corr_repeated(d$ph, d$co, d$id), corr_repeated(p2, d$co, d$id),
+            design = "paired")$.se })))
+# Within-person AUC: a plain mean of each person's AUC, and its standard error.
+.wa <- sapply(split(.md, .md$id), function(d) if (length(unique(d$y)) < 2) NA else
+  mean(outer(d$r1[d$y == 1], d$r1[d$y == 0], ">")) +
+  mean(outer(d$r1[d$y == 1], d$r1[d$y == 0], "==")) / 2)
+.wu <- (.ud3$k[.ud3$k < 3] == 2) + 0; .wd <- data.frame(s = .ud3$s1[.ud3$k < 3], y = .wu,
+  id = (seq_along(.wu) * 5) %% 7)
+.wb <- na.omit(sapply(split(.wd, .wd$id), function(d) if (length(unique(d$y)) < 2) NA else
+  .ht_ref(d$s, d$y + 1L)))
+s0_assert("IND-WITHIN-AUC", "auc_delong", "estimate", "mra_1997", mean(.wa, na.rm = TRUE),
+  1e-12, "independent", "mean of each person's AUC, coded with outer()",
+  quote(suppressWarnings(corr_auc("r1", "y", data = fx("mra_1997"), id = "id",
+                                  estimand = "within"))$.estimate))
+s0_assert("IND-WITHIN-AUC-SE", "auc_delong", "se", "hum_3", sd(.wb) / sqrt(length(.wb)),
+  1e-12, "independent", "sd / sqrt(people) of each person's AUC",
+  bquote(suppressWarnings(corr_auc(.(.wd$s), .(.wd$y), id = .(.wd$id),
+                                   estimand = "within"))$.se))
+
+
+## == [0.32.16] One-vs-rest averages ==========================================
+tr_fixture("ovr_4", list(k = c(1, 2, 4, 1, 1, 3, 2, 3, 4, 1, 1, 2, 1, 2, 1, 1, 1, 3, 2, 3, 3, 3, 1, 1, 1, 2, 2, 4,
+    1, 4, 2, 1, 1, 1, 1, 2, 2, 2, 1, 1, 3, 1, 3, 2, 4, 2, 3, 1, 3, 2, 1, 2, 4, 4, 4, 1,
+    1, 1, 1, 1),
+  S = cbind(`1` = c(0.31, 0.38, 0.57, 0.63, 0.69, 0.2, 0.09, 0.01, 0.03, 0.38, 0.9, 0.02, 0.19, 0.43,
+    0.49, 0.56, 0.36, 0.16, 0.16, 0.14, 0.72, 0.1, 0.34, 0.45, 0.57, 0.03, 0.19, 0.21,
+    0.36, 0.11, 0.02, 0.63, 0.3, 0.38, 0.26, 0.13, 0.03, 0.07, 0.22, 0.5, 0.08, 0.48,
+    0.3, 0.17, 0.31, 0.09, 0.25, 0.62, 0.18, 0.08, 0.74, 0.04, 0.12, 0.18, 0.28, 0.11,
+    0.85, 0.3, 0.69, 0.34),
+  `2` = c(0.21, 0.11, 0.11, 0.17, 0.15, 0.11, 0.5, 0.04, 0.13, 0.14, 0.01, 0.44, 0.16, 0.21,
+    0.27, 0.28, 0.27, 0.04, 0.39, 0.59, 0.06, 0.42, 0.62, 0.33, 0.06, 0.42, 0.05, 0.39,
+    0.16, 0.07, 0.46, 0.23, 0.06, 0.02, 0.64, 0.65, 0.41, 0.8, 0.07, 0.06, 0.34, 0.03,
+    0.07, 0.43, 0.42, 0.49, 0.13, 0.07, 0.28, 0.51, 0.07, 0.57, 0.41, 0.48, 0.1, 0.05,
+    0.03, 0.15, 0.07, 0.14),
+  `3` = c(0.21, 0.28, 0.04, 0.16, 0.03, 0.65, 0.18, 0.65, 0.11, 0.19, 0, 0.48, 0.09, 0.32,
+    0.18, 0.06, 0.32, 0.65, 0.32, 0.26, 0.11, 0.25, 0.01, 0.05, 0.23, 0.09, 0.42, 0.08,
+    0.36, 0.05, 0.46, 0.05, 0.45, 0.23, 0.06, 0.13, 0.19, 0.06, 0.61, 0.07, 0.51, 0.32,
+    0.36, 0.29, 0.17, 0.4, 0.57, 0.23, 0.2, 0.28, 0.15, 0.16, 0.12, 0.08, 0.19, 0.12,
+    0.05, 0.44, 0.19, 0.42),
+  `4` = c(0.28, 0.23, 0.28, 0.04, 0.13, 0.05, 0.22, 0.29, 0.73, 0.28, 0.08, 0.05, 0.57, 0.04,
+    0.06, 0.1, 0.05, 0.16, 0.13, 0, 0.11, 0.23, 0.03, 0.17, 0.14, 0.46, 0.34, 0.32,
+    0.11, 0.78, 0.07, 0.09, 0.18, 0.38, 0.05, 0.09, 0.37, 0.07, 0.09, 0.37, 0.07, 0.16,
+    0.27, 0.12, 0.09, 0.02, 0.05, 0.08, 0.34, 0.14, 0.04, 0.23, 0.34, 0.26, 0.42, 0.72,
+    0.06, 0.11, 0.06, 0.1))))
+.ov <- fx("ovr_4"); .on <- length(.ov$k); .owin <- function(x, y) (x > y) + (x == y) / 2
+.oq <- function(e) bquote(suppressWarnings(corr_auc(fx("ovr_4")$S, fx("ovr_4")$k,
+                                                    estimand = .(paste0(e, "-OVR")))))
+# Per-subject influence with plain loops: how far subject i's own comparisons sit from
+# the average, as a case and as a control.
+.ovr_ref <- function(S, k, e) { n <- length(k); K <- ncol(S); nk <- tabulate(k)
+  A <- sapply(1:K, function(a) mean(outer(S[k == a, a], S[k != a, a], .owin)))
+  if (e == "micro") { own <- S[cbind(1:n, k)]
+    P <- sapply(1:n, function(i) sapply(1:n, function(j) mean(.owin(own[i], S[j, -k[j]]))))
+    M <- mean(P); return(sqrt(sum((rowMeans(P) + colMeans(P) - 2 * M)^2) / (n * (n - 1)))) }
+  w <- if (e == "macro") rep(1 / K, K) else nk / n; M <- sum(w * A)
+  psi <- sapply(1:n, function(i) sum(sapply(1:K, function(a) { r <- n - nk[a]
+    if (k[i] == a) w[a] * (mean(.owin(S[i, a], S[k != a, a])) - A[a]) / sqrt(nk[a] * (nk[a] - 1))
+    else w[a] * (mean(.owin(S[k == a, a], S[i, a])) - A[a]) / sqrt(r * (r - 1)) })) +
+    if (e == "weighted") (A[k[i]] - M) / sqrt(n * (n - 1)) else 0)
+  sqrt(sum(psi^2)) }
+for (.r in list(c("macro", 0.835417333053), c("weighted", 0.849022727273),
+                c("micro", 0.846898148148))) {
+  s0_assert(paste0("IND-OVR-", toupper(.r[1])), "auc_delong", "estimate", "ovr_4",
+    as.numeric(.r[2]), 1e-11, "independent",
+    "scikit-learn 1.9.1 roc_auc_score on the indicator matrix", bquote(.(.oq(.r[1]))$.estimate))
+  s0_assert(paste0("IND-OVR-SE-", toupper(.r[1])), "auc_delong", "se", "ovr_4",
+    .ovr_ref(.ov$S, .ov$k, .r[1]), 1e-10, "independent", "influence coded with plain loops",
+    bquote(.(.oq(.r[1]))$.se)) }
+# Chance for micro: every subject's label moved to every other subject's scores, and the
+# negatives likewise, averaged over all pairs of different draws.
+s0_assert("IND-OVR-CHANCE", "auc_delong", "null", "ovr_4", {
+  .p <- tabulate(.ov$k) / .on; .c <- 0
+  for (a in 1:4) for (b in 1:4) .c <- .c + .p[a] * (1 - .p[b]) / 3 *
+    (if (a == b) 0.5 else mean(outer(.ov$S[, a], .ov$S[, b], .owin))); .c },
+  1e-12, "independent", "class frequencies and pairs of score columns, coded directly",
+  bquote(.(.oq("micro"))$.null))
+tr_fixture("ovr_const", list(k = rep(1:3, c(70, 20, 10)),
+  S = matrix(c(.7, .2, .1), 100, 3, byrow = TRUE, dimnames = list(NULL, 1:3))))
+s0_assert("IND-OVR-CHANCE-CONSTANT", "auc_delong", "estimate", "ovr_const", {
+  .q <- c(.7, .2, .1); .w <- (1 - .q) / 2
+  sum(outer(1:3, 1:3, function(a, b) .q[a] * .w[b] * .owin(.q[a], .q[b]))) }, 1e-12,
+  "independent", "everyone predicted the class frequencies .7, .2, .1: chance is not .5",
+  quote(suppressWarnings(corr_auc(fx("ovr_const")$S, fx("ovr_const")$k,
+                                  estimand = "micro-OVR"))$.estimate))
+s0_assert("ID-OVR-K2", "auc_delong", "se", "ovr_4", 0, 1e-12, "identity",
+  "with two classes, macro one-vs-rest is Hand-Till",
+  quote(local({ o <- fx("ovr_4"); i <- o$k < 3; S <- o$S[i, 1:2]
+    corr_auc(S, o$k[i], estimand = "macro-OVR")$.se -
+      corr_auc(S, o$k[i], estimand = "Hand-Till", score_type = "class")$.se })))
+
+
+## == [0.32.17] Brier score ===================================================
+# Brier 1950, table 1: ten forecasts of rain, and rain on occasions 2, 3 and 4. His score
+# sums over both classes, which is twice ours for two classes.
+tr_fixture("brier_1950", list(p = c(.7, .9, .8, .4, .2, 0, 0, 0, 0, .1),
+                              y = c(0, 1, 1, 1, 0, 0, 0, 0, 0, 0)))
+.br <- function(p) bquote(2 * suppressWarnings(corr_brier(.(p), fx("brier_1950")$y,
+                                                          estimand = "score"))$.estimate)
+s0_assert("PUB-BRIER-T1", "brier", "estimate", "brier_1950", 0.19, 1e-12, "published",
+  "Brier 1950 p.2, table 1", .br(quote(fx("brier_1950")$p)))
+s0_assert("PUB-BRIER-CLIM", "brier", "estimate", "brier_1950", 0.44, 1e-12, "published",
+  "Brier 1950 p.2, .2 on every occasion", .br(rep(.2, 10)))
+s0_assert("PUB-BRIER-REF", "brier", "null", "brier_1950", 0.42, 1e-12, "published",
+  "Brier 1950 p.2 eq (4), the best constant forecast",
+  quote(2 * corr_brier(fx("brier_1950")$p, fx("brier_1950")$y)$.brier$reference))
+# Four classes: refit without each subject, from the definition.
+.b4 <- function(S, k) { P <- S / rowSums(S); p <- table(k) / length(k)
+  c(mean(sapply(seq_along(k), function(i) sum((P[i, ] - (1:4 == k[i]))^2))), 1 - sum(p^2)) }
+.bv <- .b4(.ov$S, .ov$k); .bn <- length(.ov$k)
+.bl <- sapply(1:.bn, function(i) log(.b4(.ov$S[-i, ], .ov$k[-i])))
+.jse <- function(v) sqrt((length(v) - 1) / length(v) * sum((v - mean(v))^2))
+.bq <- function(...) as.call(c(quote(corr_brier),
+  quote(fx("ovr_4")$S / rowSums(fx("ovr_4")$S)), quote(fx("ovr_4")$k), list(...)))
+s0_assert("IND-BRIER-SKILL", "brier", "estimate", "ovr_4", 1 - .bv[1] / .bv[2], 1e-12,
+  "independent", "definition coded with loops", bquote(.(.bq())$.estimate))
+s0_assert("IND-BRIER-SKILL-SE", "brier", "se", "ovr_4", .jse(.bl[1, ] - .bl[2, ]), 1e-10,
+  "independent", "log(1 - skill), refitted without each subject", bquote(.(.bq())$.z_se))
+s0_assert("IND-BRIER-SCORE-SE", "brier", "se", "ovr_4", .jse(.bl[1, ]), 1e-10,
+  "independent", "log(score), refitted without each subject",
+  bquote(.(.bq(estimand = "score"))$.z_se))
+.bi <- rep(1:20, 3)
+s0_assert("IND-BRIER-ID-SE", "brier", "se", "ovr_4", {
+  .l <- sapply(1:20, function(g) diff(log(.b4(.ov$S[.bi != g, ], .ov$k[.bi != g]))))
+  .jse(.l) }, 1e-10, "independent", "20 people, 3 records each, refitted without each person",
+  bquote(.(.bq(id = .bi))$.z_se))
+# Survival. s is a Cox model's prediction for time 2; times are rounded, so there are ties.
+tr_fixture("brier_surv", list(
+  t = c(2.75, 2.25, 0.75, 1.5, 0.5, 1.25, 0.25, 2.25, 2.75, 4.25, 0.75, 1, 0.75, 3.25,
+    0.75, 1.5, 0.25, 1, 7.25, 1.75, 0.25, 0.25, 2.5, 1.5, 1.75, 1.25, 8.75, 1, 3.5, 4,
+    2.25, 2, 1.25, 1, 0.5, 2, 0.25, 0.75, 3.5, 3.5, 1.25, 2.25, 0.5, 1, 0.25, 1.75,
+    4.75, 0.25, 1.5, 2, 0.25, 3.75, 3, 0.25, 3.75, 0.75, 0.75, 0.75, 0.5, 1),
+  d = c(0, 1, 1, 0, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 1, 0, 0, 1,
+    0, 0, 0, 1, 0, 0, 0, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1, 0, 1, 1, 0, 1,
+    0, 1, 0, 1),
+  s = c(0.6397542727, 0.4486578100, 0.8304137557, 0.8056588376, 0.0934196714, 0.7231421227,
+    0.0668553569, 0.2470745363, 0.4755634975, 0.7382716297, 0.7003295951, 0.5711437377,
+    0.8333018875, 0.5434995272, 0.7684197864, 0.4554267609, 0.5309091204, 0.1647307746,
+    0.6397542727, 0.6582709601, 0.6634336043, 0.4655286474, 0.5977760324, 0.3383046883,
+    0.4350456195, 0.4554267609, 0.5213507250, 0.6859578108, 0.5309091204, 0.7340187754,
+    0.7587092229, 0.7253455178, 0.2277634284, 0.8389460638, 0.7096250692, 0.2937111436,
+    0.5213507250, 0.0347198363, 0.6451154995, 0.5711437377, 0.8470895716, 0.4520455730,
+    0.1647307746, 0.7096250692, 0.1647307746, 0.5681208068, 0.9059296409, 0.1675428075,
+    0.2151719111, 0.3833656004, 0.1937567898, 0.5340735127, 0.6979700579, 0.2869394406,
+    0.4041271781, 0.2734938853, 0.5116975975, 0.3073381862, 0.0417694403, 0.4384573675)))
+.bs <- fx("brier_surv")
+.sq <- function(...) as.call(c(quote(corr_brier_surv), quote(fx("brier_surv")$t),
+  quote(fx("brier_surv")$d), quote(fx("brier_surv")$s), at = 2, list(...)))
+s0_assert("IND-BRIER-SURV", "brier", "estimate", "brier_surv", 0.2129988663, 1e-9,
+  "independent", "survival::brier() 3.8-9", bquote(.(.sq(estimand = "score"))$.estimate))
+s0_assert("IND-BRIER-SURV-R2", "brier", "estimate", "brier_surv", 0.1476398780, 1e-9,
+  "independent", "survival::brier() 3.8-9, rsquared", bquote(.(.sq())$.estimate))
+.bsr <- function(t, d, s) {                # Kaplan-Meier products written out
+  G <- function(u) prod(as.numeric(sapply(unique(t[d == 0 & t < u]), function(z)
+    1 - sum(t == z & d == 0) / sum(t > z | (t == z & d == 0)))))
+  S <- prod(sapply(unique(t[d == 1 & t <= 2]), function(z)
+    1 - sum(t == z & d == 1) / sum(t >= z)))
+  L <- sapply(seq_along(t), function(i)
+    if (t[i] > 2 || (t[i] == 2 && !d[i])) (1 - s[i])^2 / G(2)
+    else if (d[i]) s[i]^2 / G(t[i]) else 0)
+  log(c(mean(L), S * (1 - S))) }
+.bsl <- sapply(seq_along(.bs$t), function(i) .bsr(.bs$t[-i], .bs$d[-i], .bs$s[-i]))
+s0_assert("IND-BRIER-SURV-SE", "brier", "se", "brier_surv", .jse(.bsl[1, ] - .bsl[2, ]),
+  1e-10, "independent", "log(1 - skill), refitted without each person",
+  bquote(.(.sq())$.z_se))
+s0_assert("ID-BRIER-SURV-K2", "brier", "se", "brier_1950", 0, 1e-12, "identity",
+  "nobody censored: the survival score is the two-class score",
+  quote(local({ b <- fx("brier_1950")
+    corr_brier_surv(ifelse(b$y == 1, 3, 1), rep(1, 10), b$p, at = 2,
+                    estimand = "score")$.z_se -
+      corr_brier(b$p, b$y, estimand = "score")$.z_se })))

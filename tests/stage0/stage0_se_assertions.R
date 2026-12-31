@@ -815,7 +815,7 @@ s0_assert("DEFAULT-PATH-ALL-MEASURES", "<all>", "method", "default_path_sweep",
 # ═══════════════════════════════════════════════════════════════════════════
 
 s0_assert("PAIRED-HAWKINS-REGISTRY", "<compare>", "dispatch", "registry",
-  reference  = 20,
+  reference  = 22,
   tolerance  = 0.5,
   provenance = "identity",
   source_ref = "every measure shipping a paired-Hawkins handler must have it reachable",

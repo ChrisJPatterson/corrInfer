@@ -50,6 +50,7 @@
 .resolve_compare_transform <- function(measure, transform, design) {
     transform <- match.arg(transform, c("auto","atanh","MT","logit","none"))
     if (transform != "auto") return(transform)
+    if (identical(measure, "brier")) return("none")      # skill has no lower limit
 
     support <- .measure_support(measure)  # "(-1,1)" or "(0,1)"
 
@@ -284,6 +285,8 @@
             }
         },
         "MT"    = z_se * (4 - phi^2) / 2,
+        "log1m" = z_se * (1 - phi),
+        "log"   = z_se * phi,
         # Unknown transform: return raw .se if available
         {
             warning(".z_se_to_raw: unknown .z_transform = '", zt,
@@ -782,6 +785,20 @@
             stop("compare(): HUMs with different numbers of classes are on ",
                  "different scales.", call. = FALSE)
     }
+    if (identical(fit1$.measure, "brier")) {
+        if (!identical(fit1$.estimand, fit2$.estimand))
+            stop("compare(): one fit is a Brier score and the other a skill score.",
+                 call. = FALSE)
+        if (!identical(fit1$.kind, fit2$.kind) || !identical(fit1$.at, fit2$.at) ||
+            !identical(length(fit1$.n_class), length(fit2$.n_class)))
+            stop("compare(): the Brier fits are for different outcomes: another number of ",
+                 "classes, or another time.", call. = FALSE)
+    }
+    if (identical(fit1$.measure, "repeated_r") &&
+        !identical(fit1$.estimand, fit2$.estimand))
+        stop("compare(): one fit is the ", fit1$.estimand, " correlation and the other ",
+             "the ", fit2$.estimand, " correlation, so they answer different questions.",
+             call. = FALSE)
     # [0.32.10] Hand-Till M from a shared score and from class scores are
     # different quantities, so no design makes their difference meaningful.
     if (!identical(fit1$.score_type, fit2$.score_type) &&

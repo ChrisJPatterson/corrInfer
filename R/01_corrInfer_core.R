@@ -581,7 +581,8 @@ size <- function(x, power = 0.80, r0 = 0, r1 = NULL, alpha = NULL, ...)
         "mcc", "kappa", "spearman", "tau_b", "tau_c", "somers_d",
         "gk_gamma", "pearson", "partial_r", "semi_partial_r", "ccc",
         "polychoric", "polyserial", "point_biserial", "biserial",
-        "rank_biserial", "blomqvist", "tetrachoric", "yule_q", "yule_y", "icc"
+        "rank_biserial", "blomqvist", "tetrachoric", "yule_q", "yule_y", "icc",
+        "repeated_r"
     )
     group2 <- c(
         "cramers_v", "gk_lambda", "gk_tau", "theil_u", "eta", "eta_sq",

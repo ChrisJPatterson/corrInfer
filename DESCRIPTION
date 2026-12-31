@@ -2,8 +2,8 @@ Package: corrInfer
 Type: Package
 Title: Statistical Inference for Correlation Coefficients Across
         Variable Types
-Version: 0.32.14
-Date: 2026-12-23
+Version: 0.32.17
+Date: 2026-12-30
 Authors@R: person(
     given   = "Chris",
     family  = "Patterson",
@@ -12,7 +12,7 @@ Authors@R: person(
     comment = c(affiliation = "University of Southern California, Imaging Genomics Center"))
 Description: A unified framework for point estimation, confidence intervals,
     hypothesis testing, power analysis, and paired or independent comparison of
-    32 correlation and association measures spanning nominal, ordinal,
+    34 correlation and association measures spanning nominal, ordinal,
     continuous, latent, agreement, nonparametric, and survival families.
 License: MIT + file LICENSE
 Encoding: UTF-8
@@ -50,6 +50,8 @@ Collate:
     '07_corrInfer_icc.R'
     '07_corrInfer_survival.R'
     '07_corrInfer_auc.R'
+    '07_corrInfer_repeated.R'
+    '07_corrInfer_brier.R'
     '08_corrInfer_compare.R'
     '08_corrInfer_profile.R'
     '09_corrInfer_dispatch.R'

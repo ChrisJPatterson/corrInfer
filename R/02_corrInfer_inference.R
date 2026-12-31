@@ -88,6 +88,15 @@ recompute_ci <- function(fit, level = 0.95,
         if (scale == "simple" || scale == "none")  zt <- "none"
     }
 
+    # [0.32.17] Brier: log(1 - skill) and log(score)
+    if (zt %in% c("log1m", "log")) {
+        if (!has_z) return(c(lower = NA_real_, upper = NA_real_))
+        e <- exp(c(-1, 1) * za2 * fit$.z_se)
+        if (zt == "log1m") return(c(lower = 1 - (1 - est) * e[2L],
+                                    upper = 1 - (1 - est) * e[1L]))
+        return(c(lower = est * e[1L], upper = min(est * e[2L], fit$.brier$max %||% Inf)))
+    }
+
     # -- Bootstrap: stored bounds at fit-time alpha ----------------------------
     if (is_boot) {
         stored_alpha <- fit$.alpha %||% 0.05
@@ -369,7 +378,24 @@ test.corr_fit <- function(x, null = 0,
     # [0.32.7] OPEN-22. AUC, Harrell's C and Uno's C have no discrimination at
     # 0.5, not 0, and carry a logit SE.
     concordance <- isTRUE(x$.measure %in% c("auc_delong", "harrell_c", "uno_c"))
-    if (concordance && missing(null)) null <- x$.null %||% 0.5   # HUM: 1/K!
+    default_null <- missing(null)
+    if (identical(x$.measure, "brier")) {
+        if (is.na(x$.z_se)) stop("test(): this fit has no SE.", call. = FALSE)
+        return(.test_brier(x, if (!default_null) null, ha))
+    }
+    if (concordance && default_null) null <- x$.null %||% 0.5   # HUM: 1/K!
+    # [0.32.16] micro-OVR's chance value is estimated, so its SE enters the test.
+    if (default_null && !is.null(x$.null_se)) {
+        z <- (x$.estimate - null) / x$.null_se;  df <- x$.t_df %||% Inf
+        return(structure(list(
+            estimate = x$.estimate, null = null, statistic = z, se = x$.null_se,
+            scale = "original, null estimated",
+            p_value = switch(ha, "two-sided" = 2 * pt(-abs(z), df),
+                             "greater" = pt(-z, df), "less" = pt(z, df)),
+            ha = ha, measure = x$.measure, estimand = x$.estimand, method = x$.method,
+            n = x$.n, n_eff = x$.n_eff, df = if (is.finite(df)) df else NULL
+        ), class = "corr_test"))
+    }
     if (!is.null(null_test) && !identical(x$.measure, "tau_b"))
         warning("null_test = applies to tau_b only; ignored.", call. = FALSE)
     if (is.na(x$.estimate %||% NA_real_))

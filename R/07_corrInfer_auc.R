@@ -15,6 +15,9 @@
 #   .hand_till_stats()   Hand-Till M, SE, per-subject influence
 #   .hum_stats()         hypervolume under the ROC manifold, SE, influence
 #   corr_auc()
+#   .ovr_stats()         one-vs-rest averages, influence, chance value
+#   .corr_auc_ovr()      fit for the one-vs-rest averages
+#   .corr_auc_within()   each person's own AUC, averaged
 #   .paired_auc()        paired compare()
 #   planning             power() and size() against a null of 0.5
 # -----------------------------------------------------------------------------
@@ -412,7 +415,22 @@
 #' @param positive Which label is the case. Default: \code{TRUE}, the larger
 #'   number, or the second factor level. Required for character labels.
 #' @param estimand \code{"AUC"} for two classes; \code{"Hand-Till"} or
-#'   \code{"HUM"} for two or more.
+#'   \code{"HUM"} for two or more. \code{"within"} is for two classes and people
+#'   with several records: each person's own AUC, averaged over the people who have
+#'   records in both classes. It asks whether the score rises when a given person is a
+#'   case, where \code{"AUC"} with \code{id} asks whether it separates case records
+#'   from control records across people. The two can differ a lot. Michael H, Tian L.
+#'   The population and personalized areas under the receiver operating characteristic
+#'   curve. Statistica Sinica (preprint). doi:10.5705/ss.202024.0100.
+#'
+#'   One-vs-rest averages, for one score per class. Each class is set against all the
+#'   others: \code{"macro-OVR"} averages the K AUCs equally, \code{"weighted-OVR"} by
+#'   class frequency, and \code{"micro-OVR"} pools every score of every subject into one
+#'   AUC. They match scikit-learn's \code{roc_auc_score}. All three depend on how common
+#'   the classes are in the sample, so they do not carry over to a cohort with a
+#'   different mix; \code{"Hand-Till"} does. For \code{"micro-OVR"} the value expected
+#'   from uninformative scores is not 0.5 when classes are unequal. It is estimated,
+#'   shown, and used for the p-value.
 #' @param score_type Required for Hand-Till. \code{"class"}: one score per class,
 #'   such as predicted probabilities. \code{"shared"}: one score for everyone, with
 #'   the classes in order.
@@ -429,7 +447,9 @@
 #'   logit scale; the p-value tests AUC = 0.5.
 #' @export
 corr_auc <- function(score, label, data = NULL, positive = NULL,
-                     estimand = c("AUC", "Hand-Till", "HUM"), alpha = 0.05,
+                     estimand = c("AUC", "Hand-Till", "HUM", "within",
+                                  "macro-OVR", "weighted-OVR", "micro-OVR"),
+                     alpha = 0.05,
                      method = c("auto", "DeLong", "delta", "bootstrap"),
                      n_boot = 500L,
                      ha = c("two-sided", "greater", "less"),
@@ -448,6 +468,32 @@ corr_auc <- function(score, label, data = NULL, positive = NULL,
     method   <- match.arg(method)
     estimand <- match.arg(estimand)
     if (method %in% c("auto", "delta")) method <- "DeLong"
+
+    if (estimand == "within") {
+        if (!is.null(score_type))
+            stop("corr_auc(): score_type applies to estimand = \"Hand-Till\" only.",
+                 call. = FALSE)
+        if (is.null(id))
+            stop("corr_auc(): estimand = \"within\" compares a person's own records, ",
+                 "so it needs id.", call. = FALSE)
+        fit <- .corr_auc_within(score, label, data, positive, alpha, method, n_boot,
+                                ha, id)
+        return(.post_process_fit(fit, test_assumptions_arg = test_assumptions,
+                                 raw_data = NULL, alpha_asm = alpha_assumptions))
+    }
+
+    if (endsWith(estimand, "-OVR")) {
+        if (!identical(score_type %||% "class", "class"))
+            stop("corr_auc(): one-vs-rest needs one score per class. With one shared ",
+                 "score, a middle class has no direction against the rest. Use ",
+                 "\"HUM\" or \"Hand-Till\".", call. = FALSE)
+        if (!is.null(positive))
+            stop("corr_auc(): positive applies to two-class AUC only.", call. = FALSE)
+        fit <- .corr_auc_ovr(score, label, data, sub("-OVR", "", estimand), alpha,
+                             method, n_boot, ha, id)
+        return(.post_process_fit(fit, test_assumptions_arg = test_assumptions,
+                                 raw_data = NULL, alpha_asm = alpha_assumptions))
+    }
 
     multi <- estimand != "AUC"
     hum   <- estimand == "HUM"
@@ -601,6 +647,204 @@ corr_auc <- function(score, label, data = NULL, positive = NULL,
                       raw_data = NULL, alpha_asm = alpha_assumptions)
 }
 
+#' Within-person AUC: each person's own AUC, averaged over people
+#'
+#' [0.32.15] B-144. The personalized AUC of Michael and Tian, theta_11: every person
+#' with records in both classes counts once, whatever their number of records.
+#' @noRd
+.corr_auc_within <- function(score, label, data, positive, alpha, method, n_boot, ha,
+                             id) {
+    inp <- .parse_auc(score, label, data, positive)
+    if (length(id) != length(inp$keep))
+        stop("corr_auc(): id must have one value per record.", call. = FALSE)
+    id   <- as.character(id)[inp$keep]
+    g    <- match(id, unique(id))
+    rows <- split(seq_len(inp$n), g)
+    a    <- vapply(rows, function(i) {
+        case <- inp$case[i]
+        n1 <- sum(case);  n0 <- length(i) - n1
+        if (n1 == 0L || n0 == 0L) return(NA_real_)
+        (sum(rank(inp$score[i])[case]) - n1 * (n1 + 1) / 2) / (n1 * n0)
+    }, numeric(1L), USE.NAMES = FALSE)
+    has  <- !is.na(a)
+    I    <- sum(has)
+    if (I == 0L)
+        stop("corr_auc(): nobody has records in both classes, so there is no ",
+             "within-person AUC.", call. = FALSE)
+    A    <- mean(a[has])
+    psi  <- ifelse(has, a - A, 0) / sqrt(I * max(1, I - 1))
+    se   <- if (I > 1L) sqrt(sum(psi^2)) else NA_real_
+    n_boot_valid <- NA_integer_
+    if (method == "bootstrap" && I > 1L) {
+        ah <- a[has]
+        se <- stats::sd(vapply(seq_len(n_boot), function(i)
+            mean(ah[sample.int(I, replace = TRUE)]), numeric(1L)))
+        n_boot_valid <- as.integer(n_boot)
+    }
+    z_se <- lo <- hi <- p <- NA_real_
+    if (A > 0 && A < 1 && isTRUE(se > 0)) {
+        z_se <- se / (A * (1 - A));  z <- stats::qlogis(A);  d <- I - 1
+        ci   <- stats::plogis(z + c(-1, 1) * stats::qt(1 - alpha/2, d) * z_se)
+        lo   <- ci[1L];  hi <- ci[2L]
+        p    <- switch(ha,
+            "two-sided" = 2 * stats::pt(-abs(z) / z_se, d),
+            "greater"   = stats::pt(-z / z_se, d),
+            "less"      = stats::pt(z / z_se, d))
+        if (I < 10L)
+            warning("corr_auc(): only ", I, " people have records in both classes. ",
+                    "Intervals were tested with 10 or more, and may be too narrow here.",
+                    call. = FALSE)
+    } else warning("corr_auc(): no SE or interval. Every person's own AUC is the same, ",
+                   "or only one person has records in both classes.", call. = FALSE)
+    fit <- new_corr_fit(
+        .estimate = A, .measure = "auc_delong", .estimand = "within-person AUC",
+        .method = if (method == "bootstrap") method else "person means",
+        .n_boot = if (method == "bootstrap") as.integer(n_boot) else NA_integer_,
+        .n_boot_valid = n_boot_valid,
+        .n = inp$n, .n_eff = as.numeric(inp$n), .alpha = alpha, .se = se, .z_se = z_se,
+        .z_transform = "logit", .p_value = p, .ci_lower = lo, .ci_upper = hi,
+        .h1_A = psi, .h1_B = NULL, .h1_C = NULL, .data_hash = inp$data_hash)
+    fit$.t_df       <- if (I > 1L) I - 1
+    fit$.null       <- 0.5
+    fit$.class_idx  <- inp$case + 1L
+    fit$.cluster    <- id
+    fit$.n_cluster  <- max(g)
+    fit$.n_used     <- I
+    fit$.person_auc <- stats::setNames(a, unique(id))
+    fit$.r_rb       <- 2 * A - 1
+    fit$.n1         <- sum(inp$case);   fit$.n0       <- inp$n - fit$.n1
+    fit$.positive   <- inp$positive;    fit$.negative <- inp$negative
+    fit
+}
+
+#' One-vs-rest AUC averaged over classes, with influence values
+#'
+#' [0.32.16] B-99. Averages: "macro" (equal weights), "weighted" (by class frequency),
+#' "micro" (every subject-by-class entry pooled into one AUC). Same definitions, and
+#' the same numbers, as scikit-learn's roc_auc_score.
+#'
+#' The SE treats subjects as a random sample, so class sizes, the mixture that makes up
+#' "the rest", and the class-frequency weights all vary from sample to sample. Each
+#' subject's K entries are kept together. Returns psi with SE = sqrt(sum(psi^2)).
+#' @noRd
+.ovr_stats <- function(S, k, K, average) {
+    n  <- length(k);  nk <- tabulate(k, K);  all <- sqrt(n * (n - 1))
+    if (any(nk == 0L)) return(list(M = NA_real_))
+    comp <- function(x, y) {                       # P(x_i > y) and P(x > y_j), ties half
+        r <- rank(c(x, y));  i <- seq_along(x)
+        list(x = (r[i] - rank(x)) / length(y), y = 1 - (r[-i] - rank(y)) / length(x))
+    }
+    A <- vapply(seq_len(K), function(a) mean(comp(S[k == a, a], S[k != a, a])$x), 0)
+    if (average != "micro") {
+        w   <- if (average == "macro") rep(1 / K, K) else nk / n
+        M   <- sum(w * A)
+        psi <- numeric(n)
+        for (a in seq_len(K)) {
+            hi <- k == a;  v <- comp(S[hi, a], S[!hi, a]);  r <- n - nk[a]
+            psi[hi]  <- psi[hi]  + w[a] * (v$x - A[a]) / sqrt(nk[a] * (nk[a] - 1))
+            psi[!hi] <- psi[!hi] + w[a] * (v$y - A[a]) / sqrt(r * (r - 1))
+        }
+        if (average == "weighted") psi <- psi + (A[k] - M) / all
+        return(list(M = M, psi = if (all(nk > 1L)) psi, A = A, nk = nk, null = 0.5))
+    }
+    own <- cbind(seq_len(n), k)
+    neg <- matrix(TRUE, n, K);  neg[own] <- FALSE
+    v   <- comp(S[own], S[neg])
+    M   <- mean(v$x)
+    y   <- as.vector(rowsum(v$y, row(S)[neg])) / (K - 1)
+    psi <- (v$x + y - 2 * M) / all
+    # Chance is not 0.5 here. It is what these scores would give if they belonged to
+    # other subjects: own column drawn by class frequency, the rest by its complement.
+    p <- nk / n;  B <- matrix(0.5, K, K);  f <- numeric(n)
+    for (a in seq_len(K)) for (b in seq_len(K)) if (a != b) {
+        u <- comp(S[, a], S[, b]);  B[a, b] <- mean(u$x)
+        f <- f + p[a] * (1 - p[b]) * (u$x + u$y - 2 * B[a, b])
+    }
+    g    <- as.vector(B %*% (1 - p)) - as.vector(p %*% B)
+    f    <- (f + g[k] - sum(g * p)) / (K - 1)
+    null <- sum(p * (B %*% (1 - p))) / (K - 1)
+    list(M = M, psi = if (all(nk > 1L)) psi, A = A, nk = nk, null = null,
+         psi0 = psi - f / all)                     # influence of M minus its chance value
+}
+
+#' SE and df from OVR influence values; people are the units when g is given
+#' @noRd
+.ovr_se <- function(psi, k, g = NULL) {
+    if (is.null(psi)) return(list(se = NA_real_, df = NULL))
+    if (is.null(g)) {
+        d <- .class_df(psi, k)
+        return(list(se = sqrt(sum(psi^2)), df = if (!is.na(d)) d))
+    }
+    n <- length(psi);  I <- max(g)
+    E <- rowsum(psi * sqrt((n - 1) / n), g)[, 1L]
+    # df as without id, with people for subjects
+    Ik <- tabulate(unique(cbind(g, k))[, 2L]);  v <- tapply(psi^2, k, sum)
+    list(se = sqrt(I / (I - 1) * sum(E^2)),
+         df = if (sum(v) > 0) max(1, min(sum(v)^2 / sum(v^2 / pmax(Ik - 1, 1)), I - 1)))
+}
+
+#' @noRd
+.corr_auc_ovr <- function(score, label, data, average, alpha, method, n_boot, ha, id) {
+    inp <- .parse_hand_till(score, label, data, "class")
+    K   <- length(inp$classes);  k <- inp$k
+    g   <- NULL
+    if (!is.null(id)) {
+        if (length(id) != length(inp$keep))
+            stop("corr_auc(): id must have one value per record.", call. = FALSE)
+        id <- as.character(id)[inp$keep]
+        if (anyDuplicated(id)) g <- match(id, unique(id))
+    }
+    st   <- .ovr_stats(inp$S, k, K, average)
+    v    <- .ovr_se(st$psi, k, g)
+    M    <- st$M;  se <- v$se;  d <- v$df %||% Inf
+    small <- if (is.null(g)) min(st$nk) else min(tabulate(unique(cbind(g, k))[, 2L]))
+    if (small < 4L)
+        warning("corr_auc(): the smallest class has ", small, if (is.null(g)) " subjects"
+                else " people", ". Intervals were tested with 4 or more, and may ",
+                "be too narrow here.", call. = FALSE)
+    n_boot_valid <- NA_integer_
+    if (method == "bootstrap") {
+        rows <- if (is.null(g)) as.list(seq_len(inp$n)) else split(seq_len(inp$n), g)
+        b <- vapply(seq_len(n_boot), function(i) {
+            j <- unlist(rows[sample.int(length(rows), replace = TRUE)], use.names = FALSE)
+            .ovr_stats(inp$S[j, , drop = FALSE], k[j], K, average)$M
+        }, numeric(1L))
+        b <- b[is.finite(b)];  n_boot_valid <- length(b)     # one can miss a class
+        se <- if (n_boot_valid > 1L) stats::sd(b) else NA_real_
+    }
+    z_se <- lo <- hi <- p <- NA_real_
+    if (isTRUE(M > 0 && M < 1 && se > 0)) {
+        z_se <- se / (M * (1 - M))
+        ci   <- stats::plogis(stats::qlogis(M) + c(-1, 1) * stats::qt(1 - alpha/2, d) * z_se)
+        lo   <- ci[1L];  hi <- ci[2L]
+    } else warning("corr_auc(): no SE or interval. The scores separate the classes ",
+                   "completely, or a class has only one subject.", call. = FALSE)
+    se0 <- if (average == "micro") .ovr_se(st$psi0, k, g)$se     # its null is estimated
+    if (!is.na(z_se)) {
+        z <- if (is.null(se0)) stats::qlogis(M) / z_se else (M - st$null) / se0
+        p <- switch(ha, "two-sided" = 2 * stats::pt(-abs(z), d),
+                    "greater" = stats::pt(-z, d), "less" = stats::pt(z, d))
+    }
+    fit <- new_corr_fit(
+        .estimate = M, .measure = "auc_delong", .estimand = paste0(average, "-OVR"),
+        .method = method,
+        .n_boot = if (method == "bootstrap") as.integer(n_boot) else NA_integer_,
+        .n_boot_valid = as.integer(n_boot_valid),
+        .n = inp$n, .n_eff = as.numeric(inp$n), .alpha = alpha, .se = se, .z_se = z_se,
+        .z_transform = "logit", .p_value = p, .ci_lower = lo, .ci_upper = hi,
+        .h1_A = st$psi, .h1_B = NULL, .h1_C = NULL, .data_hash = inp$data_hash)
+    fit$.t_df       <- v$df
+    fit$.null       <- st$null
+    fit$.null_se    <- se0                         # SE of estimate minus chance value
+    fit$.class_idx  <- k
+    fit$.score_type <- "class"
+    fit$.n_class    <- stats::setNames(st$nk, inp$classes)
+    fit$.per_class  <- data.frame(class = inp$classes, n = st$nk, AUC = st$A,
+                                  stringsAsFactors = FALSE)
+    if (!is.null(g)) { fit$.cluster <- id;  fit$.n_cluster <- max(g) }
+    fit
+}
+
 #' Paired compare for two-class AUC and for Hand-Till M
 #' @noRd
 .paired_auc <- function(fit1, fit2, alpha, ha) {
@@ -613,6 +857,19 @@ corr_auc <- function(score, label, data = NULL, positive = NULL,
         identical(tabulate(fit1$.class_idx), tabulate(fit2$.class_idx)))
         stop("paired ", nm, ": the class labels are not in the same order, so the rows are not ",
              "the same subjects.", call. = FALSE)
+    if (endsWith(nm, "-OVR")) {
+        if (!identical(fit1$.class_idx, fit2$.class_idx) ||
+            !identical(fit1$.cluster, fit2$.cluster))
+            stop("paired ", nm, ": the fits have different records, or records in a ",
+                 "different order, or only one has id.", call. = FALSE)
+        if (is.null(fit1$.h1_A) || is.null(fit2$.h1_A))
+            stop("paired ", nm, ": every class needs at least two subjects.", call. = FALSE)
+        cl <- fit1$.cluster
+        v  <- .ovr_se(fit1$.h1_A - fit2$.h1_A, fit1$.class_idx,
+                      if (!is.null(cl)) match(cl, unique(cl)))
+        return(.paired_influence(fit1, fit2, alpha, ha, "OVR_influence_paired",
+                                 df = v$df %||% Inf, SE = v$se))
+    }
     if (!is.null(fit1$.cluster) || !is.null(fit2$.cluster)) {
         if (is.null(fit1$.cluster) || is.null(fit2$.cluster))
             stop("paired ", nm, ": one fit has id and the other does not. Give id to ",
@@ -621,6 +878,9 @@ corr_auc <- function(score, label, data = NULL, positive = NULL,
             !identical(fit1$.class_idx, fit2$.class_idx))
             stop("paired ", nm, ": the fits have different records, or records in a ",
                  "different order.", call. = FALSE)
+        if (identical(nm, "within-person AUC"))
+            return(.paired_influence(fit1, fit2, alpha, ha, "AUC_within_paired",
+                                     df = fit1$.n_used - 1))
         if (is.null(fit1$.psi) || is.null(fit2$.psi))
             stop("paired ", nm, ": every class needs at least two records.", call. = FALSE)
         se_of <- function(p) .cluster_se(p, fit1$.class_idx,
