@@ -411,9 +411,11 @@
     scale_N  <- if (is_tau_b) 2 else 1
 
     deMCC <- phi1 - phi2
-    g5 <- c(
-         scale_N / (2 * GH1),
-        -scale_N / (2 * GH2),
+    # [0.32.18] scale_N applies to every term. Until 0.32.17 it was on the first two
+    # only, so for tau_b the tie terms had half their weight.
+    g5 <- scale_N * c(
+         1 / (2 * GH1),
+        -1 / (2 * GH2),
         -phi1 / (4 * H1),
          phi2 / (4 * H2),
         -deMCC / (4 * G1)

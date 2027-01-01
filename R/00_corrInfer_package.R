@@ -52,8 +52,8 @@
 #' Gorodkin J (2004). Comparing two K-category assignments by a K-category
 #' correlation coefficient. *Comput Biol Chem*, 28(5-6):367-374.
 #'
-#' Hawkins DM (1989). A U-statistic approach to multivariate cluster analysis.
-#' In Fisher NI (ed.), *Statistics and Computing*. Springer, Berlin.
+#' Hawkins DL (1989). Using U statistics to derive the asymptotic distribution of
+#' Fisher's Z statistic. *Am Stat*, 43(4):235-237.
 #'
 #' @docType package
 #' @name corrInfer-package
@@ -99,11 +99,7 @@ NULL
 ## -- Suppress R CMD check NOTE for dplyr non-standard evaluation -------------
 utils::globalVariables(c(
     # dplyr pipe-style variables used in IPW helpers
-    ".n_group", ".p_actual", "p_target", "ipw",
-    # Forward-declared internal functions defined in later-loading files
-    # (R loads files alphabetically; callers in 01_core.R reference these)
-    ".normalize_mcc_fit",  # defined in 03_corrInfer_mcc.R
-    ".poly_d2ll"           # defined in 06_corrInfer_polyserial.R
+    ".n_group", ".p_actual", "p_target", "ipw"
 ))
 
 # ── Generic stubs for tidy() and glance() ─────────────────────────────────────

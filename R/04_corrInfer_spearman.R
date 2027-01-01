@@ -11,19 +11,18 @@
 #
 # This session implements three corrections:
 #
-# 1. Bonett\u2013Wright (2000) SE correction ("BW", default):
+# The default ("auto") picks between 1 and 2 from the data. See .spearman_auto().
+#
+# 1. Bonett\u2013Wright (2000) SE correction ("BW"; the default until 0.32.18):
 #      SE(atanh \u03c1_s) \u2248 \u221a((1 + \u03c1\u00b2/2) / (n \u2212 3))
 #    The 1 + \u03c1\u00b2/2 factor accounts for rank-dependence. "Fieller" is accepted
 #    as an alias for the same correction.
 #
 # 2. Hawkins influence-function SE ("Hawkins"):
-#    \u03c1_s treated as Pearson r on ranks; influence function (IF) computed per
-#    observation; SE = \u221a(n \u00b7 Var(IF_i)). This path slightly underestimates
-#    the true variance because the fixed-rank-sum constraint reduces variability
-#    within bootstrap samples relative to the true sampling distribution. The
-#    gap is small (\u2272 5%) but is documented explicitly. The main value of this
-#    path is enabling paired compare(): stored IF vectors allow a proper
-#    rank-based covariance estimate between two \u03c1's on the same subjects.
+#    SE = sqrt(n * Var(IF_i)), with each subject's effect on everyone else's rank
+#    and ties included (.if_spearman()). Until 0.32.17 this path treated the ranks
+#    as given, and its SE was up to 7% too small at high rho. Since 0.32.19 its
+#    interval and p-value use a t cutoff with n - 2 degrees of freedom.
 #
 # 3. Paired compare() \u2014 novel rank-based correction:
 #    Most software (including cocor) applies the Pearson r paired difference
@@ -65,7 +64,7 @@
 #
 # -- Sections ------------------------------------------------------------------
 #   #1  Point estimate      .spearman_stats()  \u2014 \u03c1, d\u00b2 sum, tie flags
-#   #2  Influence function  .h1_spearman()     \u2014 per-obs IF for Pearson r on ranks
+#   #2  Influence function  .if_spearman()     \u2014 per-obs IF, ranks and ties included
 #   #3  Bonett\u2013Wright SE    .bw_se()           \u2014 z_se correction for rank-dependence
 #   #4  Primary fitting     corr_spearman()
 #   #5  Paired compare      .paired_spearman()  \u2014 rank-IF covariance path
@@ -117,63 +116,13 @@
 
 ## == #2  Influence function ====================================================
 
-#' Per-observation influence function for Pearson r applied to ranks
-#'
-#' \u03c1_s = Pearson(rank(x), rank(y)) is treated as a function of the n
-#' observation scores (rx_i, ry_i). The empirical influence function (IF)
-#' is derived from the standard Pearson r delta-method:
-#'
-#'   IF_i(\u03c1) = (1/n) \u00b7 [z_x_i \u00b7 z_y_i \u2212 \u03c1/2 \u00b7 (z_x_i\u00b2 + z_y_i\u00b2)]
-#'
-#' where z_x_i = (rx_i \u2212 r_x)/\u03c3_rx are standardised ranks (population SD).
-#'
-#' This scales so that \u03a3_i IF_i(\u03c1) \u2248 \u03c1 (the influence functions sum to the
-#' estimate, as required for U-statistic-like interpretations).
-#'
-#' SE(\u03c1_s) \u2248 \u221a(n \u00b7 Var(IF_i))         [raw scale]
-#' SE(atanh \u03c1_s) \u2248 \u221a(n \u00b7 Var(IF_i)) / (1 \u2212 \u03c1\u00b2)   [Fisher z scale]
-#'
-#' Documented limitation: the fixed-rank-sum constraint (\u03a3 rx_i = n(n+1)/2)
-#' means that the IF vectors are not truly i.i.d. The variance computed from
-#' n \u00b7 Var(IF_i) slightly underestimates the true SE because bootstrap
-#' resampling of ranks with replacement generates higher-variance rank vectors
-#' than the original (the sum constraint is broken under bootstrap). In practice
-#' the gap is \u2272 5% and is typically smaller than the BW correction.
-#'
-#' @param rx   Average-rank vector for x (length n)
-#' @param ry   Average-rank vector for y (same length)
-#' @param rho  Point estimate \u03c1_s
-#' @param n    Sample size
-#' @return n-vector of influence function values (IF_i)
-#' @noRd
-.h1_spearman <- function(rx, ry, rho, n) {
-    r_bar_x <- mean(rx);  r_bar_y <- mean(ry)
-
-    # Population-scaled SDs of ranks (divide by n not n-1 for consistency
-    # with the U-statistic convention used throughout corrInfer)
-    sig2_x <- sum((rx - r_bar_x)^2) / n
-    sig2_y <- sum((ry - r_bar_y)^2) / n
-    eps    <- .Machine$double.eps
-    if (sig2_x < eps || sig2_y < eps)
-        return(rep(0, n))
-
-    # Standardised ranks
-    zx <- (rx - r_bar_x) / sqrt(sig2_x)
-    zy <- (ry - r_bar_y) / sqrt(sig2_y)
-
-    # Zero-mean efficient IF: \u03a3 IF_i = 0; SE from spread: \u221a(n\u00b7Var(IF_i))
-    (zx * zy - rho / 2 * (zx^2 + zy^2)) / n
-}
-
-
 #' Influence values of Spearman's rho, ranks and ties included
 #'
-#' [0.32.5] .h1_spearman() treats the ranks as given. This one also carries each
-#' subject's effect on everyone else's rank. With F, G the mid-distribution
+#' Carries each subject's effect on everyone else's rank. With F, G the mid-distribution
 #' functions, rho = (E[FG] - 1/4)/sqrt(Vx Vy) and Vx = (1 - sum p^3)/12, so
 #'   IF_N(x, y) = F(x)G(y) + E[phi(x, X)G(Y)] + E[phi(y, Y)F(X)] - 3E[FG]
 #'   phi(x, X)  = 1{x < X} + 1{x = X}/2,   IF_Vx = -(p(x)^2 - sum p^3)/4
-#' Used by compare() for the correlation between two rhos. O(n log n).
+#' Used for the Hawkins SE and by compare(). Matches the golden vectors. O(n log n).
 #' @noRd
 .if_spearman <- function(x, y) {
     n  <- length(x)
@@ -210,8 +159,8 @@
 #' formula reduces to 1/\u221a(n\u22123) (the two are equivalent at independence).
 #' At \u03c1 = 0.8 the inflator is 1.32; at \u03c1 = 0.95 it is 1.45.
 #'
-#' This is the default method in corr_spearman(). "Fieller" is accepted as an
-#' alias (the roadmap groups these as related rank-dependence corrections).
+#' The default method in corr_spearman() until 0.32.18. It assumes bivariate normal
+#' data without ties. "Fieller" is accepted as an alias.
 #'
 #' Reference: Bonett DG, Wright TA. Sample size requirements for estimating
 #' Pearson, Kendall and Spearman correlations. Psychometrika. 2000;65(1):23\u201328.
@@ -226,33 +175,57 @@
 }
 
 
+#' Which standard error the default uses
+#'
+#' [0.32.19] B-154. Hawkins with a t cutoff covers close to 95% with or without ties,
+#' and whether or not the data are normal, except when one value holds most of the
+#' records. Its SE is then often far too small, and the wider of the Hawkins and
+#' Bonett-Wright intervals is used. Chosen on a grid of 265 cells (53 distributions,
+#' n = 10 to 300): cutoffs of 0.6 to 0.8 did about equally well.
+#' @noRd
+.spearman_auto <- function(x, y, rho, h_zse, n, alpha) {
+    bw <- .bw_se(rho, n)
+    if (!isTRUE(h_zse > 0) || abs(rho) >= 1 - .Machine$double.eps^0.5) return("BW")
+    top <- max(tabulate(match(x, unique(x))), tabulate(match(y, unique(y)))) / n
+    wider <- isTRUE(bw * stats::qnorm(1 - alpha / 2) >
+                    h_zse * stats::qt(1 - alpha / 2, n - 2))
+    if (top > 0.7 && wider) "BW" else "Hawkins"
+}
+
+
 ## == #4  Primary fitting function ==============================================
 
 #' Fit a Spearman's \u03c1 inference object
 #'
-#' Spearman's \u03c1 is Pearson r applied to average ranks. The standard Fisher z
-#' CI (1/\u221a(n\u22123)) is known to be slightly anti-conservative because the rank
-#' transformation induces within-sample dependence not captured by the formula.
-#' The Bonett\u2013Wright (2000) correction ("BW", default) addresses this.
+#' Spearman's \u03c1 is Pearson r applied to average ranks.
 #'
-#' Methods:
-#'   "BW"       (default) \u2014 Bonett\u2013Wright z_se = \u221a((1+\u03c1\u00b2/2)/(n\u22123)); no h\u2081
-#'              stored; the recommended single-sample CI method.
-#'   "Fieller"  \u2014 alias for "BW" (see #3 documentation).
-#'   "Fisher"   \u2014 standard Fisher z, 1/\u221a(n\u22123); slightly anti-conservative;
-#'              included for comparison and legacy compatibility.
-#'   "Hawkins"  \u2014 influence-function SE from ranks (see #2); h\u2081 stored in
-#'              .h1_A enabling paired compare(); slightly undercovered (\u22725%).
-#'   "bootstrap"\u2014 nonparametric bootstrap; h\u2081 not stored.
+#' @section Methods:
+#' \describe{
+#'   \item{\code{"auto"}}{The default. Uses \code{"Hawkins"}, unless more than 70\% of
+#'     the records share one value of x or of y. Then it uses whichever of
+#'     \code{"Hawkins"} and \code{"BW"} gives the wider interval. The fitted object's
+#'     \code{.method} says which was used.}
+#'   \item{\code{"Hawkins"}}{Standard error from each subject's influence on \u03c1, with a
+#'     t cutoff on n - 2 degrees of freedom. Allows for ties and does not assume a
+#'     normal distribution. Too narrow when most records share one value.}
+#'   \item{\code{"BW"}}{Bonett and Wright (2000), \u221a((1+\u03c1\u00b2/2)/(n\u22123)) on the
+#'     Fisher z scale. Derived for normal data without ties. The default until
+#'     0.32.18. \code{"Fieller"} gives the same result.}
+#'   \item{\code{"delta"}}{The plain Fisher z formula, 1/\u221a(n\u22123).}
+#'   \item{\code{"bootstrap"}}{Resamples subjects.}
+#' }
+#' With very few records in the less common categories, no method here is reliable:
+#' at n = 20 with 80\% of both variables at one value, the default interval covered as
+#' little as 88\%.
 #'
-#' Paired compare() requires method = "Hawkins" so that h\u2081 vectors are stored.
-#' All other methods return NA for compare() paired inference.
+#' \code{power()} and \code{size()} plan with the \code{"BW"} formula, whichever method
+#' was fitted.
 #'
 #' @param x       Numeric vector, or column name when data is supplied
 #' @param y       Numeric vector, or column name when data is supplied
 #' @param data    Optional data frame; if supplied, x and y are column names
 #' @param alpha   Significance level (default 0.05)
-#' @param method  "BW" | "Fieller" | "Fisher" | "Hawkins" | "bootstrap"
+#' @param method  "auto" (default) | "Hawkins" | "BW" | "Fieller" | "delta" | "bootstrap"
 #' @param transform Variance-stabilising transform for CI construction.
 #'   \code{"auto"} (default) selects \code{"atanh"} for measures bounded on
 #'   minus-1 to 1 and \code{"logit"} for measures bounded on 0 to 1.
@@ -275,13 +248,7 @@ corr_spearman <- function(x,
                          alpha_assumptions = 0.05) {
     .check_retired_method(method, "corr_spearman()")
     method <- match.arg(method)
-    # [0.31.30] OPEN-12: "auto" was declared in match.arg() and never
-    # resolved, so .method came back as the literal string "auto" and
-    # .se as NA -- the documented default was non-functional. Phase P
-    # could not have found this: .fit_method_guard() forced these
-    # measures to delta, so the harness never called them by default.
-    # Bonett-Wright is the recommended default: it corrects for rank dependence (Bonett & Wright 2000), which the plain delta SE does not.
-    if (identical(method, "auto")) method <- "BW"
+    auto   <- identical(method, "auto")              # settled once the data are read
     ha     <- match.arg(ha)
     transform <- match.arg(transform)
 
@@ -315,10 +282,6 @@ corr_spearman <- function(x,
     if (!is.null(w))
         warning("Observation weights not yet supported for Spearman's \u03c1; ignored.",
                 call. = FALSE)
-    if (n > 500L && method == "Hawkins")
-        warning("Hawkins method: O(n) influence function for n = ", n,
-                " (fast; O(n\u00b2) loop avoided).", call. = FALSE)
-
     data_hash <- .data_hash(n, rank(xv, ties.method = "first"))
 
     # -- Point estimate --------------------------------------------------------
@@ -329,9 +292,16 @@ corr_spearman <- function(x,
     se       <- NA_real_;  z_se     <- NA_real_
     ci_lower <- NA_real_;  ci_upper <- NA_real_;  p_value <- NA_real_
     h1_rho   <- NULL
-    method_stored <- method
+    t_df     <- NULL                                 # NULL means a normal cutoff
+    eps      <- .Machine$double.eps
+    if_raw   <- .if_spearman(xv, yv)                 # NULL when x or y is constant
 
-    eps <- .Machine$double.eps
+    if (auto) {
+        h <- if (is.null(if_raw) || is.na(rho)) NA_real_ else
+            sqrt(stats::var(if_raw) / n) / (1 - rho^2)
+        method <- if (is.na(rho)) "BW" else .spearman_auto(xv, yv, rho, h, n, alpha)
+    }
+    method_stored <- method
 
     if (!is.na(rho)) {
 
@@ -349,7 +319,8 @@ corr_spearman <- function(x,
 
         } else if (method == "Hawkins") {
             # Influence-function SE on ranks (see #2 documentation)
-            h1_rho <- .h1_spearman(ss$rx, ss$ry, rho, n)
+            h1_rho <- if_raw / n
+            t_df   <- n - 2
             se     <- sqrt(pmax(0, n * var(h1_rho)))
             z_se   <- if (!is.na(se) && abs(rho) < 1 - eps^0.5)
                           se / (1 - rho^2)
@@ -369,24 +340,22 @@ corr_spearman <- function(x,
         }
 
         # -- CI and p-value ----------------------------------------------------
+        d   <- t_df %||% Inf                         # qt() and pt() with Inf: normal
+        za2 <- qt(1 - alpha / 2, d)
+        pv  <- function(z) switch(ha,
+            "two-sided" = 2 * pt(-abs(z), d),
+            "greater"   = pt(z, d, lower.tail = FALSE),
+            "less"      = pt(z, d))
         if (!is.na(z_se) && z_se > 0 && abs(rho) < 1 - eps^0.5) {
-            za2      <- qnorm(1 - alpha / 2)
             z_rho    <- atanh(rho)
             ci_lower <- tanh(z_rho - za2 * z_se)
             ci_upper <- tanh(z_rho + za2 * z_se)
-            p_value  <- switch(ha,
-                "two-sided" = 2 * pnorm(-abs(z_rho) / z_se),
-                "greater"   = pnorm(z_rho / z_se, lower.tail = FALSE),
-                "less"      = pnorm(z_rho / z_se, lower.tail = TRUE))
+            p_value  <- pv(z_rho / z_se)
         } else if (!is.na(se) && se > 0) {
             # Symmetric fallback (rare: only when |\u03c1| \u2248 1)
-            za2      <- qnorm(1 - alpha / 2)
             ci_lower <- rho - za2 * se
             ci_upper <- rho + za2 * se
-            p_value  <- switch(ha,
-                "two-sided" = 2 * pnorm(-abs(rho) / se),
-                "greater"   = pnorm(rho / se, lower.tail = FALSE),
-                "less"      = pnorm(rho / se, lower.tail = TRUE))
+            p_value  <- pv(rho / se)
         }
     }
 
@@ -417,7 +386,7 @@ corr_spearman <- function(x,
         .ci_lower  = ci_lower,
         .ci_upper  = ci_upper,
         .h1_A      = h1_rho,   # IF vector (NULL unless Hawkins)
-        .if_obs    = .if_spearman(xv, yv),   # [0.32.5] all methods; for compare()
+        .if_obs    = if_raw,                # [0.32.5] all methods; for compare()
         .h1_B      = NULL,
         .h1_C      = NULL,
         .G         = 1.0,
@@ -426,6 +395,8 @@ corr_spearman <- function(x,
     )
 
     # Supplementary fields
+    fit$.t_df       <- t_df
+    fit$.auto       <- auto            # breakdown() lets each stratum choose again
     fit$.d2_sum     <- ss$d2_sum
     fit$.rho_d2     <- ss$rho_d2       # d-sq formula estimate (NA if ties)
     fit$.has_ties_x <- ss$has_ties_x
@@ -464,12 +435,6 @@ corr_spearman <- function(x,
 #' approach in two ways:
 #'   1. Uses rank-based IF (not Pearson r-based Meng formula)
 #'   2. The cross-correlation term uses actual IF covariance (not \u03c1\u2081\u2082 proxy)
-#'
-#' Documented limitation (carried from #2):
-#'   The IF-based SE slightly underestimates variance (\u22725%) due to the
-#'   fixed-rank-sum constraint. The paired difference estimate may therefore
-#'   be slightly too narrow. For conservative inference, apply a small
-#'   inflation factor or use bootstrap.
 #'
 #' @param fit1, fit2  corr_fit objects with measure "spearman" and method "Hawkins"
 #' @param alpha       Significance level

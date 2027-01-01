@@ -735,7 +735,6 @@ size <- function(x, power = 0.80, r0 = 0, r1 = NULL, alpha = NULL, ...)
 
 
 #' @noRd
-.normalize_mcc_fit <- NULL  # defined in 03_corrInfer_mcc.R
 ## == #5  corr_fit constructor ==================================================
 
 #' Construct a validated corr_fit object
@@ -1309,9 +1308,14 @@ print.corr_test <- function(x, digits = 3, ...) {
     cat(sprintf("  H\u2080: \u03c6 = %g   H\u2081: \u03c6 %s %g\n",
                 x$null, ha_sym, x$null))
     cat(sprintf("  Estimate  : %.*f\n", digits, x$estimate))
-    cat(sprintf("  %s (%s) : %.*f\n",
-                if (is.null(x$df)) "z" else sprintf("t, df = %.1f", x$df),
-                x$scale, digits, x$statistic))
+    if (length(x$df) == 2L)                                    # ICC
+        cat(sprintf("  F (df %g, %.4g) : %.*f\n", x$df[1L], x$df[2L], digits, x$statistic))
+    else if (identical(x$measure, "hoeffding_d") && is.na(x$se))
+        cat(sprintf("  Test      : %s\n", x$scale))
+    else
+        cat(sprintf("  %s (%s) : %.*f\n",
+                    if (is.null(x$df)) "z" else sprintf("t, df = %.1f", x$df),
+                    x$scale, digits, x$statistic))
     cat(sprintf("  p-value   : %s\n", .fmt_pval(x$p_value, digits)))
     invisible(x)
 }

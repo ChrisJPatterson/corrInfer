@@ -140,6 +140,45 @@ IND-BRIER-SURV	brier	estimate	brier_surv	0.2129988663	1e-09	independent	survival
 IND-BRIER-SURV-R2	brier	estimate	brier_surv	0.147639878	1e-09	independent	survival::brier() 3.8-9, rsquared	NA	NA	NA	NA	pending
 IND-BRIER-SURV-SE	brier	se	brier_surv	0.12096548334632	1e-10	independent	log(1 - skill), refitted without each person	NA	NA	NA	NA	pending
 ID-BRIER-SURV-K2	brier	se	brier_1950	0	1e-12	identity	nobody censored: the survival score is the two-class score	NA	NA	NA	NA	pending
+GOLD-TAUB-A	tau_b	estimate	gv_A	0.441861478767688	1e-12	independent	golden_vectors.json	NA	NA	NA	NA	pending
+GOLD-TAUB-SE-A	tau_b	se	gv_A	0.0835090324747605	1e-12	independent	golden_vectors.json	NA	NA	NA	NA	pending
+GOLD-RHO-A	spearman	estimate	gv_A	0.476250264875651	1e-12	independent	golden_vectors.json	NA	NA	NA	NA	pending
+GOLD-RHO-SE-A	spearman	se	gv_A	0.0886754988600833	1e-12	independent	golden_vectors.json	NA	NA	NA	NA	pending
+GOLD-TAUB-B	tau_b	estimate	gv_B	0.432632748857856	1e-12	independent	golden_vectors.json	NA	NA	NA	NA	pending
+GOLD-TAUB-SE-B	tau_b	se	gv_B	0.0956976170851538	1e-12	independent	golden_vectors.json	NA	NA	NA	NA	pending
+GOLD-RHO-B	spearman	estimate	gv_B	0.4517616256504	1e-12	independent	golden_vectors.json	NA	NA	NA	NA	pending
+GOLD-RHO-SE-B	spearman	se	gv_B	0.0997971604751262	1e-12	independent	golden_vectors.json	NA	NA	NA	NA	pending
+GOLD-TAUB-C	tau_b	estimate	gv_C	0.585939690724698	1e-12	independent	golden_vectors.json	NA	NA	NA	NA	pending
+GOLD-TAUB-SE-C	tau_b	se	gv_C	0.0743511606900162	1e-12	independent	golden_vectors.json	NA	NA	NA	NA	pending
+GOLD-RHO-C	spearman	estimate	gv_C	0.637497989098167	1e-12	independent	golden_vectors.json	NA	NA	NA	NA	pending
+GOLD-RHO-SE-C	spearman	se	gv_C	0.0778714503255208	1e-12	independent	golden_vectors.json	NA	NA	NA	NA	pending
+GOLD-MCC-C	mcc	estimate	gv_C	0.538885260494416	1e-12	independent	golden_vectors.json	NA	NA	NA	NA	pending
+GOLD-DELTA-gv_paired	tau_b	compare_estimate	gv_paired	0.154231872840821	1e-12	independent	golden_vectors.json	NA	NA	NA	NA	pending
+GOLD-PAIR-gv_paired	tau_b	compare_se	gv_paired	0.147197392107426	1e-12	independent	golden_vectors.json	NA	NA	NA	NA	pending
+GOLD-DELTA-gv_high	tau_b	compare_estimate	gv_high	0.0460769053906753	1e-12	independent	golden_vectors.json	NA	NA	NA	NA	pending
+GOLD-PAIR-gv_high	tau_b	compare_se	gv_high	0.0436252428780925	1e-12	independent	golden_vectors.json	NA	NA	NA	NA	pending
+GOLD-INDEP-gv_high	tau_b	compare_se	gv_high	0.0618096864559204	1e-12	independent	golden_vectors.json	NA	NA	NA	NA	pending
+SPEAR-AUTO-T	spearman	ci_lower	gv_A	0.28262044877166	1e-12	independent	golden_vectors.json	NA	NA	NA	NA	pending
+SPEAR-AUTO-BW	spearman	ci_lower	sp_bw	-0.236233631908123	1e-12	identity	one value holds over 70%: the wider interval, here Bonett & Wright 2000	NA	NA	NA	NA	pending
+SPEAR-AUTO-WIDER	spearman	se	sp_hawk	1	1e-12	identity	one value holds over 70%: the wider interval, here Hawkins	NA	NA	NA	NA	pending
+ICC-P-1	icc	p_value	mat_sf79	0.329537616689279	1e-12	independent	F test, McGraw & Wong 1996 Table 8	NA	NA	NA	NA	pending
+ICC-P-2K	icc	p_value	mat_sf79	0.000269133032968672	1e-12	independent	average ratings have the same test as single ones	NA	NA	NA	NA	pending
+ICC-TEST-CI	icc	p_value	mat_sf79	0.05	1e-10	identity	testing the lower 95% limit gives p = .05	NA	NA	NA	NA	pending
+ICC-CI-90	icc	ci_lower	mat_sf79	0.1	1e-10	identity	ci() at another level is still the F interval	NA	NA	NA	NA	pending
+ICC-SIZE-2	icc	size	mat_sf79	193	1e-09	independent	F test, one-way model, ICC .2, 80% power	NA	NA	NA	NA	pending
+ICC-SIZE-5	icc	size	mat_sf79	30	1e-09	independent	F test, one-way model, ICC .2, 80% power	NA	NA	NA	NA	pending
+ICC-SIZE-10	icc	size	mat_sf79	12	1e-09	independent	F test, one-way model, ICC .2, 80% power	NA	NA	NA	NA	pending
+MIM-CHANCE-P	mcc	p_value	tab_mim	0.00561426071129225	1e-12	independent	Fleiss, Cohen & Everitt 1969 eq. (14)	NA	NA	NA	NA	pending
+MIM-TEST	mcc	p_value	tab_mim	0.00561426071129225	1e-12	independent	test() uses the chance value by default	NA	NA	NA	NA	pending
+MCC-NORM-MIN	mcc	min_mcc	tab_even3	-0.612372435695794	1e-06	independent	closed form for even classes	NA	NA	NA	NA	pending
+POLY-SE-2X2	polychoric	se	tab_2x2_a	0.162961895229294	1e-05	identity	equals corr_tetrachoric()	NA	NA	NA	NA	pending
+POLY-SE-THRESH	polychoric	se	tab_poly5	0.0193315598082299	2e-05	independent	numeric influence of each cell; the SE with thresholds fixed is 12% smaller	NA	NA	NA	NA	pending
+POLYSERIAL-SE	polyserial	se	ps_xy	1	0.03	independent	ratio to the jackknife SE	NA	NA	NA	NA	pending
+POLY-POWER	polychoric	power	tab_poly5	0.628605906437531	1e-06	identity	power at n = 10 of 1000, from the SE in the fit	NA	NA	NA	NA	pending
+HOEFF-BKR-0.05	hoeffding_d	p_value	hoeff_x	0.05	5e-05	published	Blum, Kiefer & Rosenblatt 1961, Table II	NA	NA	NA	NA	pending
+HOEFF-BKR-0.01	hoeffding_d	p_value	hoeff_x	0.01	5e-05	published	Blum, Kiefer & Rosenblatt 1961, Table II	NA	NA	NA	NA	pending
+HOEFF-U-MONO	hoeffding_d	estimate	hoeff_x	1	1e-12	published	Hoeffding 1948: the unbiased D is 1/30 for a strictly increasing relation	NA	NA	NA	NA	pending
+HOEFF-TEST	hoeffding_d	p_value	hoeff_x	1	1e-09	identity	test() of D = 0 is the p-value in the fit	NA	NA	NA	NA	pending
 SE-ID-PEARSON	pearson	se	xy_se	1	1e-08	identity	delta method: .z_se == .se * |dg/dtheta| at theta = .estimate	NA	NA	NA	NA	pending
 SE-ID-SPEARMAN	spearman	se	xy_se	1	1e-08	identity	delta method: .z_se == .se * |dg/dtheta| at theta = .estimate	NA	NA	NA	NA	pending
 SE-ID-TAU-B	tau_b	se	xy_se_ord	1	1e-08	identity	delta method: .z_se == .se * |dg/dtheta| at theta = .estimate	NA	NA	NA	NA	pending

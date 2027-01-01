@@ -15,7 +15,7 @@
 # This session delivers Part 1 (point estimate):
 #   - Two-step ML: thresholds from univariate marginals, then optimize \u03c1
 #   - Full ML: joint optimization of all (r-1)+(s-1)+1 parameters
-#   - Profile Hessian SE for \u03c1 (treating thresholds as fixed at their MLEs)
+#   - SE for rho that allows for the estimated thresholds (0.32.20)
 #   - Chi-square goodness-of-fit statistic
 #   - Fisher z CI and p-value
 #
@@ -51,7 +51,7 @@
 #   #5  Two-step ML            .poly_twostep()
 #   #6  Full ML                .poly_fullml()
 #   #7  Goodness-of-fit        .poly_gof()
-#   #8  Profile Hessian SE     .poly_se_hessian()
+#   #8  SE, influence          .poly_influence()
 #   #9  Primary fitter         corr_polychoric()
 #   #10 print / tidy           (corr_fit extension for polychoric fields)
 #   #11 corr() dispatcher      adds "polychoric"
@@ -370,14 +370,12 @@
 #' The two-step estimator is consistent and asymptotically nearly efficient
 #' (Olsson 1979). It matches polycor::polychor(tab, ML=FALSE) exactly.
 #'
-#' Profile Hessian SE: treating thresholds as fixed, d\u00b2\u2113/d\u03c1\u00b2 is computed
-#' numerically at \u03c1. SE = sqrt(-1/d\u00b2\u2113/d\u03c1\u00b2). This matches the SE reported
-#' by polycor for the two-step method.
+#' The SE comes from .poly_influence().
 #'
 #' @param tab  r\u00d7s integer frequency matrix
 #' @param tol  Convergence tolerance for optimize()
 #' @return Named list: rho, alpha, beta, alpha_bounds, beta_bounds,
-#'         loglik, se_rho, n_par, method_used, optim_diag
+#'         loglik, n_par, method_used, optim_diag
 #' @noRd
 .poly_twostep <- function(tab, tol=1e-10) {
     n   <- sum(tab)
@@ -406,7 +404,6 @@
     })
 
     ll_hat  <- tryCatch(ll_fn(rho_hat), error=function(e) NA_real_)
-    se_rho  <- .poly_se_hessian(ll_fn, rho_hat)
 
     # Monotone-table diagnostic: optima at boundary suggest degenerate data
     diag <- if (abs(rho_hat) > 0.999) "boundary" else "interior"
@@ -417,7 +414,6 @@
          alpha_bounds = ab,
          beta_bounds  = bb,
          loglik       = ll_hat,
-         se_rho       = se_rho,
          n_par        = 1L,                     # only \u03c1 varies in step 2
          method_used  = "two-step",
          optim_diag   = diag)
@@ -442,14 +438,13 @@
 #' Optimizer: BFGS with analytical gradient approximated numerically.
 #' Falls back to Nelder-Mead if BFGS fails to converge.
 #'
-#' SE for \u03c1: profile Hessian at \u03c1 given full-ML thresholds (same formula as
-#' two-step; treating thresholds as fixed at their joint ML values).
+#' The SE comes from .poly_influence().
 #'
 #' @param tab   r\u00d7s frequency matrix
 #' @param tol   Convergence tolerance for optim()
 #' @param maxit Maximum iterations (default 2000)
 #' @return Named list: rho, alpha, beta, alpha_bounds, beta_bounds,
-#'         loglik, se_rho, n_par, method_used, optim_code, optim_diag
+#'         loglik, n_par, method_used, optim_code, optim_diag
 #' @noRd
 .poly_fullml <- function(tab, tol=1e-10, maxit=2000L) {
     r <- nrow(tab);  s <- ncol(tab)
@@ -524,10 +519,6 @@
     ll_hat  <- tryCatch(.poly_loglik(tab, ab_hat, bb_hat, rho_hat),
                          error=function(e) NA_real_)
 
-    # Profile Hessian SE for \u03c1 at full-ML threshold values
-    ll_prof <- function(rho) .poly_loglik(tab, ab_hat, bb_hat, rho)
-    se_rho  <- .poly_se_hessian(ll_prof, rho_hat)
-
     diag <- if (abs(rho_hat) > 0.999) "boundary"
             else if (opt$convergence != 0L) paste0("optim_code_", opt$convergence)
             else "interior"
@@ -538,7 +529,6 @@
          alpha_bounds = ab_hat,
          beta_bounds  = bb_hat,
          loglik       = ll_hat,
-         se_rho       = se_rho,
          n_par        = r + s - 1L,
          method_used  = "full-ML",
          optim_code   = opt$convergence,
@@ -587,47 +577,72 @@
 }
 
 
-## == #8  Profile Hessian SE ====================================================
+## == #8  SE that allows for estimated thresholds ==============================
 
-#' Numeric profile-likelihood Hessian SE for \u03c1
+#' Influence of each table cell on the polychoric estimate
 #'
-#' Given the 1D profile log-likelihood with thresholds fixed at their
-#' ML estimates, computes SE(rho-hat) = sqrt(-1 / d2l/drho2) evaluated
-#' at the MLE.
+#' [0.32.20] B-159. Until 0.32.19 the SE was the curvature of the likelihood in
+#' rho with the thresholds held fixed. The thresholds are estimated too, and
+#' ignoring that made the SE up to 17\% too small at strong correlations with
+#' many categories, at any n.
 #'
-#' The second derivative is approximated by the central finite difference:
-#'   d\u00b2\u2113/d\u03c1\u00b2 \u2248 (\u2113(\u03c1+\u03b4) \u2212 2\u2113(\u03c1) + \u2113(\u03c1\u2212\u03b4)) / \u03b4\u00b2
+#' Two-step: the thresholds solve F_i = Phi(a_i), so a subject in category k
+#' moves a_i by (1{k <= i} - F_i) / phi(a_i), and rho moves by
+#'   (s_rho - sum_i I[rho, a_i] IF_ai - sum_j I[rho, b_j] IF_bj) / I[rho, rho].
+#' ML: the rho row of I^-1 applied to the full score.
+#' I is the expected information of one subject.
 #'
-#' \u03b4 is chosen as max(1e-5, |\u03c1| \u00b7 1e-4) to scale with the magnitude of \u03c1
-#' (better conditioning near \u03c1 = 0 and near \u00b11).
+#' Empty rows and columns are dropped first; they carry no information.
 #'
-#' This is equivalent to the expected Fisher information for \u03c1 in the
-#' two-step model (Olsson 1979, Appendix B) and matches the SE reported
-#' by polycor::polychor().
-#'
-#' @param ll_fn  Function of \u03c1: 1D log-likelihood
-#' @param rho_hat  ML estimate of \u03c1
-#' @return Scalar SE, or NA if Hessian is non-negative
+#' @return list(IF = r x s matrix, 0 in dropped rows and columns; se)
 #' @noRd
-.poly_se_hessian <- function(ll_fn, rho_hat) {
-    if (is.na(rho_hat) || abs(rho_hat) >= 1 - 1e-8) return(NA_real_)
-    delta <- max(1e-5, abs(rho_hat) * 1e-4)
-    eps   <- 1e-8
+.poly_influence <- function(tab, alpha_bounds, beta_bounds, rho, ml = FALSE) {
+    none <- list(IF = NULL, se = NA_real_)
+    if (is.na(rho) || abs(rho) > 0.999) return(none)     # at the edge: see the warning
+    n  <- sum(tab)
+    kr <- which(rowSums(tab) > 0);  kc <- which(colSums(tab) > 0)
+    if (length(kr) < 2L || length(kc) < 2L) return(none)
+    tb <- tab[kr, kc, drop = FALSE]
+    r  <- length(kr);  s <- length(kc)
+    a  <- alpha_bounds[-1L][kr[-r]];  b <- beta_bounds[-1L][kc[-s]]
+    sr <- sqrt(1 - rho^2)
 
-    rp <- min(rho_hat + delta,  1 - eps)
-    rm_ <- max(rho_hat - delta, -1 + eps)
+    cell <- function(M) { M <- rbind(0, M);  M <- cbind(0, M)
+                          t(diff(t(diff(M)))) }
+    P <- cell(unname(.poly_F_matrix(c(-Inf, a, Inf), c(-Inf, b, Inf), rho)[-1L, -1L]))
+    P <- pmax(P, .Machine$double.eps)
 
-    ll_c <- tryCatch(ll_fn(rho_hat), error=function(e) NA_real_)
-    ll_p <- tryCatch(ll_fn(rp),      error=function(e) NA_real_)
-    ll_m <- tryCatch(ll_fn(rm_),     error=function(e) NA_real_)
+    # d/d rho of the bivariate normal CDF is its density
+    Z  <- matrix(0, r, s)
+    Dr <- Z
+    Dr[-r, -s] <- outer(a, b, function(u, v)
+        exp(-(u^2 - 2*rho*u*v + v^2) / (2 * sr^2)) / (2 * pi * sr))
+    Da <- lapply(seq_along(a), function(i) {
+        M <- Z;  M[i, ] <- dnorm(a[i]) * c(pnorm((b - rho*a[i]) / sr), 1);  M })
+    Db <- lapply(seq_along(b), function(j) {
+        M <- Z;  M[, j] <- dnorm(b[j]) * c(pnorm((a - rho*b[j]) / sr), 1);  M })
+    S <- vapply(c(list(Dr), Da, Db), function(M) as.vector(cell(M) / P),
+                numeric(r * s))
+    S[as.vector(P) < 1e-9, ] <- 0         # below the accuracy of the cell probabilities
+    I <- crossprod(S, as.vector(P) * S)
 
-    if (any(is.na(c(ll_c, ll_p, ll_m)))) return(NA_real_)
-
-    d2ll <- (ll_p - 2*ll_c + ll_m) / delta^2
-    if (is.na(d2ll) || d2ll >= 0) return(NA_real_)   # non-negative curvature
-    sqrt(-1 / d2ll)
+    if (ml) {
+        inv <- tryCatch(solve(I), error = function(e) NULL)
+        if (is.null(inv)) return(none)
+        v <- as.vector(S %*% inv[, 1L])
+    } else {
+        Fr <- cumsum(rowSums(tb))[-r] / n;  Fc <- cumsum(colSums(tb))[-s] / n
+        Ta <- vapply(seq_along(a), function(i)
+            as.vector(matrix((seq_len(r) <= i) - Fr[i], r, s)) / dnorm(a[i]), numeric(r * s))
+        Tb <- vapply(seq_along(b), function(j)
+            as.vector(matrix((seq_len(s) <= j) - Fc[j], r, s, byrow = TRUE)) / dnorm(b[j]),
+            numeric(r * s))
+        v <- (S[, 1L] - as.vector(cbind(Ta, Tb) %*% I[1L, -1L])) / I[1L, 1L]
+    }
+    full <- matrix(0, nrow(tab), ncol(tab));  full[kr, kc] <- v
+    list(IF = full, se = sqrt(sum(as.vector(P) * v^2) / n),
+         se_emp = sqrt(sum(tb / n * v^2) / n))
 }
-
 
 ## == #9  Primary fitter: corr_polychoric() ====================================
 
@@ -647,9 +662,10 @@
 #'   Matches polycor::polychor(tab, ML=TRUE) to within optimizer tolerance.
 #'
 #' # SE and CI
-#' SE is from the profile log-likelihood Hessian: d\u00b2\u2113/d\u03c1\u00b2 at \u03c1 with
-#' thresholds fixed. CI uses the Fisher z transformation (atanh), which
-#' is the standard convention for rho.
+#' The SE allows for the thresholds being estimated, for both methods. At the edge,
+#' \code{abs(rho) > 0.999}, there is no SE and a warning is given. The interval uses
+#' the Fisher z transformation. Comparing two fits on the same subjects takes their
+#' correlation from per-subject influence values; \code{tab =} input has none.
 #'
 #' # Stored fields (in addition to standard corr_fit fields)
 #'   .thresholds_x  \u2014 row threshold vector \u03b1 (length r-1)
@@ -754,7 +770,14 @@ corr_polychoric <- function(x      = NULL,
     n_par   <- r_tab + s_tab - 1L   # (r-1) + (s-1) + 1
 
     # -- SE and CI -------------------------------------------------------------
-    se      <- ml_res$se_rho
+    # [0.32.20] B-159: thresholds are estimated, so the SE allows for them
+    infl    <- tryCatch(.poly_influence(tab_freq, ab_hat, bb_hat, rho_hat,
+                                        ml = identical(ml_res$method_used, "full-ML")),
+                        error = function(e) list(IF = NULL, se = NA_real_))
+    se      <- infl$se
+    if (is.na(se) && isTRUE(abs(rho_hat) > 0.999))
+        warning("corr_polychoric(): the estimate is at its limit, +-1, so there is no SE or ",
+                "interval. Some cells of the table are probably empty.", call. = FALSE)
     z_se    <- if (!is.na(se) && !is.na(rho_hat) && abs(rho_hat) < 1)
                    se / (1 - rho_hat^2)
                else NA_real_
@@ -816,8 +839,10 @@ corr_polychoric <- function(x      = NULL,
         .p_value   = p_value,
         .ci_lower  = ci_lower,
         .ci_upper  = ci_upper,
-        # No h\u2081 projections (session 2.10 will add compare() support)
         .h1_A      = NULL,
+        # one value per subject; paired compare() takes the correlation from it
+        .if_obs    = if (!is.null(inp$xi) && !is.null(infl$IF))
+                         infl$IF[cbind(inp$xi, inp$yi)] else NULL,
         .h1_B      = NULL,
         .h1_C      = NULL,
         .data_hash = inp$data_hash

@@ -450,47 +450,115 @@ corr_blomqvist <- function(x, y=NULL, data=NULL, alpha=0.05,
     Fn / n
 }
 
-.hoeffding_stats <- function(x, y, n_boot=500L, n_perm=0L) {
+.hoeffding_stats <- function(x, y, n_boot=500L) {
     n <- length(x)
-    if (n < 5L) return(list(D=NA_real_, se_boot=NA_real_, boot_vals=NULL, perm_vals=NULL))
-
-    # Empirical CDFs (F_n: joint, via the fast O(n log n) path; F_1n, F_2n: marginal)
-    .wd <- function(xv, yv) {
-        nv  <- length(xv)
-        Fn  <- .fast_joint_cdf(xv, yv)
-        F1n <- rank(xv, ties.method="max") / nv
-        F2n <- rank(yv, ties.method="max") / nv
-        30 * mean((Fn - F1n*F2n)^2)
-    }
-
-    D <- .wd(x, y)
-
-    # Bootstrap SE (skipped entirely when n_boot==0 -- e.g. "permutation"
-    # method relying only on the permutation p-value)
+    if (n < 5L) return(list(D=NA_real_, se_boot=NA_real_, boot_vals=NULL))
+    D <- .hoeffding_D(x, y)
     boot_vals <- NULL
     se_boot <- NA_real_
     if (n_boot > 0L) {
-        boot_vals <- numeric(n_boot)
-        for (b in seq_len(n_boot)) {
+        boot_vals <- vapply(seq_len(n_boot), function(b) {
             idx <- sample(n, replace=TRUE)
-            boot_vals[b] <- tryCatch(.wd(x[idx], y[idx]), error=function(e) NA_real_)
-        }
+            tryCatch(.hoeffding_D(x[idx], y[idx]), error=function(e) NA_real_)
+        }, numeric(1L))
         se_boot <- sd(boot_vals, na.rm=TRUE)
     }
-
-    # Permutation draws (skipped entirely when n_perm==0 -- e.g. "asymptotic"
-    # method relying only on a normal-approximation p-value from se_boot)
-    perm_vals <- NULL
-    if (n_perm > 0L) {
-        perm_vals <- vapply(seq_len(n_perm), function(b) {
-            tryCatch(.wd(x, sample(y)), error = function(e) NA_real_)
-        }, numeric(1L))
-    }
-
-    list(D=D, se_boot=se_boot, boot_vals=boot_vals, perm_vals=perm_vals)
+    list(D=D, se_boot=se_boot, boot_vals=boot_vals)
 }
 
+#' Plug-in D = 30 mean((F_n - G_n H_n)^2)
+#' @noRd
+.hoeffding_D <- function(x, y) {
+    n  <- length(x)
+    Fn <- if (n <= 600L) rowMeans(outer(x, x, ">=") & outer(y, y, ">="))
+          else .fast_joint_cdf(x, y)
+    30 * mean((Fn - rank(x, ties.method="max") * rank(y, ties.method="max") / n^2)^2)
+}
 
+#' Hoeffding's unbiased D, times 30
+#'
+#' Hoeffding (1948) eqs. (5.1) and (5.2). Derived for continuous data; NA with ties.
+#' @noRd
+.hoeffding_U <- function(x, y) {
+    n <- length(x)
+    if (n < 5L || anyDuplicated(x) || anyDuplicated(y)) return(NA_real_)
+    R <- rank(x);  S <- rank(y);  Q <- .fast_joint_cdf(x, y) * n - 1
+    A <- sum((R - 1) * (R - 2) * (S - 1) * (S - 2))
+    B <- sum((R - 2) * (S - 2) * Q)
+    C <- sum(Q * (Q - 1))
+    30 * (A - 2 * (n - 2) * B + (n - 2) * (n - 3) * C) /
+        (n * (n - 1) * (n - 2) * (n - 3) * (n - 4))
+}
+
+## -- Test of independence ------------------------------------------------------
+##
+## [0.32.20] B-169. Under independence D is not normal: n D / 30 tends to
+## sum lambda_i mu_j Z_ij^2, with lambda and mu the eigenvalues of each margin's
+## covariance kernel F(min) - F F'. Continuous margin: 1 / (pi i)^2. The p-value
+## used until 0.32.19, 2 * pnorm(-D / SE), found dependence in 25% of samples
+## where a permutation test found it in 81% (rho = .3, n = 100).
+
+#' Permutation p-value, (1 + count) / (1 + n_perm)
+#' @noRd
+.hoeffding_perm <- function(x, y, D, n_perm) {
+    n  <- length(x)
+    Ix <- outer(x, x, ">=") * 1;  Iy <- outer(y, y, ">=") * 1
+    G  <- rowMeans(Ix);  H <- rowMeans(Iy)
+    d  <- vapply(seq_len(n_perm), function(b) {
+        p <- sample.int(n)
+        30 * mean((rowMeans(Ix * Iy[p, p]) - G * H[p])^2)
+    }, 0)
+    (1 + sum(d >= D - 1e-12)) / (1 + n_perm)
+}
+
+#' Large-sample p-value of D, for any pattern of ties
+#' @noRd
+.hoeffding_asy <- function(x, y, D) {
+    n   <- length(x)
+    eig <- function(v) {
+        if (!anyDuplicated(v)) return(1 / (pi * seq_len(60L))^2)
+        cum <- rank(v, ties.method = "max") / n
+        u   <- sort(unique(ceiling(cum * 400) / 400))        # at most 400 levels
+        Fv  <- vapply(u, function(q) max(cum[cum <= q + 1e-12]), 0)
+        m   <- diff(c(0, Fv))
+        K   <- outer(Fv, Fv, pmin) - outer(Fv, Fv)
+        e   <- eigen(sqrt(m) * t(sqrt(m) * K), symmetric = TRUE, only.values = TRUE)$values
+        e[e > 1e-10]
+    }
+    ex  <- eig(x);  ey <- eig(y)
+    lam <- sort(as.vector(outer(ex, ey)), decreasing = TRUE)
+    tot <- sum(lam)
+    # exact permutation mean of sum((F - G H)^2), from the hypergeometric law
+    a   <- rank(x, ties.method = "max");  b <- rank(y, ties.method = "max")
+    mu  <- outer(a - 1, b - 1) / (n - 1)
+    vr  <- mu * outer(n - a, n - b) / ((n - 1) * max(n - 2, 1))
+    m1  <- mean(vr + (1 + mu - outer(a, b) / n)^2) / n
+    .pchisq_mix(n * D / 30 * tot / m1, lam)
+}
+
+#' Upper tail of sum(lam * chi-square_1), by Imhof's integral
+#'
+#' Below 1e-4 it uses the leading term of the tail, which the largest weight
+#' decides, because the integral is then lost in rounding.
+#' @noRd
+.pchisq_mix <- function(q, lam) {
+    top  <- lam[1L];  keep <- lam > top * 1e-4
+    q    <- (q - sum(lam[!keep])) / top                       # small weights: their mean
+    l    <- lam[keep] / top
+    if (q <= 0) return(1)
+    f <- function(u) vapply(u, function(v)
+        sin(0.5 * sum(atan(l * v)) - 0.5 * q * v) /
+            (v * exp(0.25 * sum(log1p((l * v)^2)))), 0)
+    # the integrand is negligible once its envelope is
+    up <- 1
+    while (exp(0.25 * sum(log1p((l * up)^2))) * up < 1e9 && up < 1e6) up <- up * 1.5
+    cuts <- c(0, up * 2^(-(14:0)))
+    p <- 0.5 + sum(vapply(seq_len(length(cuts) - 1L), function(i)
+        stats::integrate(f, cuts[i], cuts[i + 1L], rel.tol = 1e-9, abs.tol = 1e-10,
+                         subdivisions = 2000L, stop.on.error = FALSE)$value, 0)) / pi
+    if (is.finite(p) && p > 1e-4) return(min(1, p))
+    min(1e-4, pchisq(q, 1, lower.tail = FALSE) / sqrt(prod(1 - l[-1L])))
+}
 
 ## == #7  Hoeffding D fitter ====================================================
 
@@ -500,80 +568,63 @@ corr_blomqvist <- function(x, y=NULL, data=NULL, alpha=0.05,
 #' Unlike CCC and \u03b2, D is symmetric (D(X,Y) = D(X,\u2212Y)) and detects non-monotone
 #' associations (e.g., U-shaped relationships).
 #'
-#' SE: bootstrap only (BKR asymptotic distribution is a weighted \u03c7\u00b2 series \u2014
-#'     complex to implement and rarely used in practice).
-#' CI: bootstrap percentile interval.
-#' p-value: proportion of permutation D values exceeding observed D (permutation test).
+#' D is always above 0 in a sample, by about \code{30 * (1/36) / n} for unrelated
+#' continuous data. \code{estimator = "unbiased"} removes this; it can then be
+#' slightly negative, and is not defined with ties.
 #'
-#' Note on n: each evaluation of D costs O(n\u00b2). For n > 250, the default n_boot=200
-#' may take several seconds. Use n_boot=100 for quick screening.
+#' \strong{Ties.} D = 0 means independence only for continuous data (Hoeffding 1948).
+#' With \code{y = 1 - x} and 0/1 data, D is 0 although y is fully determined by x.
+#'
+#' SE and interval: bootstrap.
+#'
+#' p-value: a test of independence. \code{method = "permutation"} always permutes
+#' (\code{n_perm} times); \code{"asymptotic"} always uses the large-sample
+#' distribution of D, which allows for ties; \code{"bootstrap"}, the default,
+#' permutes up to n = 200 and uses the large-sample distribution above that.
 #'
 #' @param x     Continuous vector or column name
 #' @param y     Continuous vector or column name
 #' @param data  Optional data frame
 #' @param alpha Significance level
-#' @param n_boot Bootstrap/permutation replicates (default 500)
+#' @param method How the p-value is found; see above. All methods bootstrap the SE,
+#'   with fewer draws for "permutation" (100) and "asymptotic" (50)
+#' @param n_boot Bootstrap draws (default 500)
+#' @param n_perm Permutations (default 999)
+#' @param estimator "plug-in" (default) or "unbiased"
 #' @param w     Reserved (ignored with warning)
 #' @return corr_fit with measure = "hoeffding_d"
 #' @export
 corr_hoeffding <- function(x, y=NULL, data=NULL, alpha=0.05,
                             method=c("bootstrap","permutation","asymptotic"),
-                            n_boot=500L, n_perm=200L, w=NULL,
+                            n_boot=500L, n_perm=999L, w=NULL,
                          test_assumptions  = FALSE,
-                         alpha_assumptions = 0.05) {
-    # [0.31.12] FIX: this function previously had no `method` parameter at
-    # all -- every hoeffding_D cell in Phase P, regardless of what the
-    # manifest labeled it (asymptotic/permutation/bootstrap), silently ran
-    # the identical, maximally expensive computation (n_boot=500 bootstrap
-    # PLUS an inline 200-permutation p-value, unconditionally: 701 calls to
-    # an O(n^2) statistic per fit). Traced directly after job 24116 (n=500,
-    # "asymptotic") took 3+ hours: at B=3000 replicates x 701 calls/fit,
-    # the true cost was on the order of 3000 x 25 sec = ~21 hours, nowhere
-    # close to finishing within any reasonable walltime.
-    #
-    # No closed-form asymptotic formula is implemented here (the docstring
-    # above already explains why: Hoeffding's D asymptotic null
-    # distribution is a weighted chi-squared series, not a simple
-    # closed-form -- attempting to derive and hard-code that from scratch
-    # risks a silent, hard-to-detect correctness bug, which would be worse
-    # than the current slowness). Instead, "asymptotic" here means a fast,
-    # explicitly-approximate resampling budget rather than the full one --
-    # still genuinely bootstrap-based, just far cheaper, and honestly
-    # labeled as an approximation rather than pretending to be exact.
-    # [0.31.12] corr()'s own top-level `method` parameter defaults to
-    # "auto" -- now that the dispatcher actually forwards it here (it
-    # previously didn't reach this function at all), "auto" needs an
-    # explicit resolution or match.arg() below would error on every call
-    # that doesn't specify method explicitly.
+                         alpha_assumptions = 0.05,
+                            estimator=c("plug-in","unbiased")) {
+    estimator <- match.arg(estimator)
     if (identical(method, "auto")) method <- "bootstrap"
     method <- match.arg(method, c("bootstrap","permutation","asymptotic"))
     if (!is.null(w)) warning("Weights not supported for Hoeffding D; ignored.", call.=FALSE)
     inp <- .parse_ccc(x=x, y=y, data=data, w=NULL)
     n   <- inp$n
 
-    if (n > 300L && method == "bootstrap")
-        warning("Hoeffding D: n=", n, " makes each bootstrap resample O(", n^2L,
-                ") operations. Consider method='asymptotic' for a fast approximation.",
-                call.=FALSE)
+    ties <- anyDuplicated(inp$x) > 0 || anyDuplicated(inp$y) > 0
+    if (estimator == "unbiased" && ties)
+        stop("corr_hoeffding(): the unbiased estimate needs data without ties.", call.=FALSE)
 
-    # Real, differentiated resample budgets per method -- this is the part
-    # that was entirely missing before. "asymptotic" trades precision for
-    # speed explicitly (small n_boot, no permutation); "permutation" uses
-    # its full budget for the p-value (its actual purpose) and a reduced
-    # bootstrap budget just for the CI; "bootstrap" uses the full budget
-    # for SE/CI and a fast normal-approximation p-value instead of a
-    # redundant separate permutation pass.
     eff_n_boot <- switch(method,
         bootstrap   = as.integer(n_boot),
         permutation = min(as.integer(n_boot), 100L),
         asymptotic  = min(as.integer(n_boot), 50L))
-    eff_n_perm <- switch(method,
-        bootstrap   = 0L,
-        permutation = as.integer(n_perm),
-        asymptotic  = 0L)
 
-    st  <- .hoeffding_stats(inp$x, inp$y, n_boot = eff_n_boot, n_perm = eff_n_perm)
+    st  <- .hoeffding_stats(inp$x, inp$y, n_boot = eff_n_boot)
     D   <- st$D;  se_boot <- st$se_boot
+    p_method <- if (is.na(D)) NA_character_
+                else if (method == "permutation" || (method == "bootstrap" && n <= 200L))
+                    "permutation" else "asymptotic"
+    p_value  <- if (is.na(D)) NA_real_ else switch(p_method,
+        permutation = .hoeffding_perm(inp$x, inp$y, D, as.integer(n_perm)),
+        asymptotic  = .hoeffding_asy(inp$x, inp$y, D))
+    if (estimator == "unbiased") D <- .hoeffding_U(inp$x, inp$y)
 
     # [0.31.12] FIX: this used to be a percentile bootstrap CI
     # (quantile(bv, alpha/2) / quantile(bv, 1-alpha/2)), which is badly
@@ -608,17 +659,6 @@ corr_hoeffding <- function(x, y=NULL, data=NULL, alpha=0.05,
         ci_upper <- if (!is.na(se_boot)) D + za2 * se_boot else NA_real_
     }
 
-    # p-value: genuine permutation p-value when method="permutation";
-    # normal approximation from se_boot otherwise (honest either way --
-    # neither silently claims more precision than it has).
-    p_value <- if (method == "permutation" && !is.null(st$perm_vals)) {
-        mean(st$perm_vals >= D, na.rm = TRUE)
-    } else if (!is.na(se_boot) && se_boot > 0) {
-        2 * pnorm(abs(D / se_boot), lower.tail = FALSE)
-    } else {
-        NA_real_
-    }
-
     fit <- new_corr_fit(
         .estimate=D, .measure="hoeffding_d", .estimand="D",
         .method=method, .n=n, .n_eff=as.numeric(n), .alpha=alpha,
@@ -637,6 +677,10 @@ corr_hoeffding <- function(x, y=NULL, data=NULL, alpha=0.05,
         .h1_A=NULL, .h1_B=NULL, .h1_C=NULL, .data_hash=inp$data_hash)
 
     fit$.n_boot <- eff_n_boot
+    fit$.p_method  <- switch(p_method, permutation = sprintf("permutation, %d draws", as.integer(n_perm)),
+                             asymptotic = "large-sample distribution of D", NA_character_)
+    fit$.estimator <- estimator
+    fit$.ties      <- ties
     .post_process_fit(fit,
                            test_assumptions_arg = test_assumptions,
                            raw_data   = list(x = x, y = y),
@@ -708,6 +752,30 @@ corr_hoeffding <- function(x, y=NULL, data=NULL, alpha=0.05,
 
 
 
+## == #9b  No planning formula for Hoeffding's D ===============================
+
+# [0.32.20] B-171. power() and size() read D as a Pearson correlation: 9% power
+# where the test has 97% (rho = .4, n = 100).
+{
+    .power_corr_fit_pre_hd <- power.corr_fit
+    .size_corr_fit_pre_hd  <- size.corr_fit
+    .no_hoeffding_plan <- function(fn) stop(fn, "(): there is no planning formula for ",
+        "Hoeffding's D. Simulate data of the kind you expect and count how often ",
+        "corr_hoeffding() gives p < alpha.", call. = FALSE)
+
+    #' @noRd
+    power.corr_fit <- function(x, ...) {
+        if (identical(x$.measure, "hoeffding_d")) .no_hoeffding_plan("power")
+        .power_corr_fit_pre_hd(x, ...)
+    }
+    #' @noRd
+    size.corr_fit <- function(x, ...) {
+        if (identical(x$.measure, "hoeffding_d")) .no_hoeffding_plan("size")
+        .size_corr_fit_pre_hd(x, ...)
+    }
+}
+
+
 ## == #10  print / tidy extensions ==============================================
 
 {
@@ -739,8 +807,12 @@ corr_hoeffding <- function(x, y=NULL, data=NULL, alpha=0.05,
         if (!is.na(x$.se %||% NA_real_))
             cat(sprintf("  SE       : %.*f\n", digits, x$.se))
         if (!is.na(x$.p_value))
-            cat(sprintf("  p-value  : %s\n",
-                        formatC(x$.p_value, format="g", digits=digits+1L)))
+            cat(sprintf("  p-value  : %s%s\n",
+                        formatC(x$.p_value, format="g", digits=digits+1L),
+                        if (isTRUE(m == "hoeffding_d"))
+                            sprintf("  (independence; %s)", x$.p_method) else ""))
+        if (isTRUE(x$.ties) && isTRUE(m == "hoeffding_d"))
+            cat("  Note     : the data have ties, so D can be 0 for dependent variables.\n")
         invisible(x)
     }
 }

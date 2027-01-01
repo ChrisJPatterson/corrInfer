@@ -1044,3 +1044,175 @@ s0_assert("ID-BRIER-SURV-K2", "brier", "se", "brier_1950", 0, 1e-12, "identity",
     corr_brier_surv(ifelse(b$y == 1, 3, 1), rep(1, 10), b$p, at = 2,
                     estimand = "score")$.z_se -
       corr_brier(b$p, b$y, estimand = "score")$.z_se })))
+
+
+## == [0.32.18] Golden vectors ================================================
+# Computed 2026-12-05 in Python from the formulas in the theory document (Sec.8.1), apart
+# from the package. The stored SEs divide by n and the package by n - 1, hence .gv_f().
+tr_fixture("gv_A", rbind(c(20, 10, 5), c(8, 25, 7), c(2, 8, 15)))
+tr_fixture("gv_B", rbind(c(60, 8, 2), c(10, 9, 3), c(3, 2, 3)))
+tr_fixture("gv_C", rbind(c(30, 5, 3, 2), c(4, 18, 4, 2), c(2, 3, 12, 3), c(1, 2, 2, 7)))
+# X1 by X2 within each level of Y
+tr_fixture("gv_paired", array(c(12, 3, 5, 1,  4, 5, 6, 7,  1, 4, 2, 10), c(2, 2, 3)))
+tr_fixture("gv_high", array(c(52, 6, 1, 5, 4, 1, 1, 1, 1,   6, 5, 1, 3, 40, 4, 1, 5, 7,
+                              1, 2, 1, 1, 6, 6, 0, 3, 36), c(3, 3, 3)))
+.gv_d <- function(M) { i <- which(M > 0, arr.ind = TRUE)
+                       i[rep(seq_len(nrow(i)), M[i]), , drop = FALSE] }
+.gv_f <- function(n) sqrt(n / (n - 1))
+.gv <- list(gv_A = c(0.44186147876768833, 0.08309043819731542,
+                     0.47625026487565053, 0.08823100734494532),
+            gv_B = c(0.43263274885785574, 0.09521792676076783,
+                     0.4517616256503996, 0.0992969209316639),
+            gv_C = c(0.585939690724698, 0.0739784708208617,
+                     0.6374979890981672, 0.07748111478316541))
+for (.f in names(.gv)) for (.k in 1:4) local({
+  tau <- .k <= 2
+  s0_assert(paste0("GOLD-", if (tau) "TAUB" else "RHO", if (.k %% 2) "-" else "-SE-",
+                   sub("gv_", "", .f)),
+    if (tau) "tau_b" else "spearman", if (.k %% 2) "estimate" else "se", .f,
+    .gv[[.f]][.k] * if (.k %% 2) 1 else .gv_f(100), 1e-12, "independent",
+    "golden_vectors.json",
+    bquote(local({ d <- .gv_d(fx(.(.f)))
+      .(as.name(if (tau) "corr_tau_b" else "corr_spearman"))(d[, 1], d[, 2],
+        method = "Hawkins")[[.(if (.k %% 2) ".estimate" else ".se")]] })))
+})
+s0_assert("GOLD-MCC-C", "mcc", "estimate", "gv_C", 0.5388852604944162, 1e-12, "independent",
+  "golden_vectors.json", quote(corr_mcc(conf_mat = fx("gv_C"))$.estimate))
+# The paired SEs. An independent comparison of gv_high gives 0.0618 where the answer is
+# 0.0436, so GOLD-PAIR-gv_high fails if the pairing is ever dropped.
+.gv_p <- list(gv_paired = c(60, 0.15423187284082068, 0.3195893155876026),
+              gv_high = c(200, 0.04607690539067533, 0.09468230035458472))
+for (.f in names(.gv_p)) local({
+  v <- .gv_p[[.f]]
+  cmp <- function(what, design) bquote(local({ d <- .gv_d(fx(.(.f)))
+    compare(corr_tau_b(d[, 1], d[, 3]), corr_tau_b(d[, 2], d[, 3]),
+            design = .(design))[[.(what)]] }))
+  s0_assert(paste0("GOLD-DELTA-", .f), "tau_b", "compare_estimate", .f, v[2], 1e-12,
+    "independent", "golden_vectors.json", cmp(".estimate", "paired"))
+  s0_assert(paste0("GOLD-PAIR-", .f), "tau_b", "compare_se", .f, 2 * sqrt(v[3] / (v[1] - 1)),
+    1e-12, "independent", "golden_vectors.json", cmp(".se", "paired"))
+})
+s0_assert("GOLD-INDEP-gv_high", "tau_b", "compare_se", "gv_high",
+  0.061654968600107884 * .gv_f(200), 1e-12, "independent", "golden_vectors.json",
+  quote(local({ d <- .gv_d(fx("gv_high"))
+    compare(corr_tau_b(d[, 1], d[, 3]), corr_tau_b(d[, 2], d[, 3]),
+            design = "independent")$.se })))
+
+
+## == [0.32.19] Which SE the default Spearman interval uses ====================
+# Lower 95% limits. gv_A: Hawkins with a t cutoff, from the golden estimate and SE.
+# The 2x2 tables have 88% of both variables at one value, so the wider of the two
+# intervals is used; there rho is phi, and the Bonett-Wright limit is a closed form.
+tr_fixture("sp_bw", rbind(c(77, 11), c(11, 1)))
+tr_fixture("sp_hawk", rbind(c(85, 3), c(3, 9)))
+.sp_lo <- function(r, z_se, crit) tanh(atanh(r) - crit * z_se)
+.sp_fit <- function(f, what) bquote(local({ d <- .gv_d(fx(.(f)))
+  corr_spearman(d[, 1], d[, 2])[[.(what)]] }))
+s0_assert("SPEAR-AUTO-T", "spearman", "ci_lower", "gv_A",
+  .sp_lo(.gv$gv_A[3], .gv$gv_A[4] * .gv_f(100) / (1 - .gv$gv_A[3]^2), qt(.975, 98)),
+  1e-12, "independent", "golden_vectors.json", .sp_fit("gv_A", ".ci_lower"))
+.phi <- (77 * 1 - 11 * 11) / (88 * 12)
+s0_assert("SPEAR-AUTO-BW", "spearman", "ci_lower", "sp_bw",
+  .sp_lo(.phi, sqrt((1 + .phi^2 / 2) / 97), qnorm(.975)), 1e-12, "identity",
+  "one value holds over 70%: the wider interval, here Bonett & Wright 2000",
+  .sp_fit("sp_bw", ".ci_lower"))
+s0_assert("SPEAR-AUTO-WIDER", "spearman", "se", "sp_hawk", 1, 1e-12, "identity",
+  "one value holds over 70%: the wider interval, here Hawkins",
+  quote(local({ d <- .gv_d(fx("sp_hawk")); f <- function(m) corr_spearman(d[, 1], d[, 2], method = m)
+    w <- function(a) a$.ci_upper - a$.ci_lower; a <- f("auto")
+    as.numeric(a$.method == "Hawkins" && w(a) > w(f("BW")) && w(a) == w(f("Hawkins"))) })))
+
+
+## == [0.32.20] ICC tests, micro MCC, polychoric SE, Hoeffding's D =============
+# ICC. Shrout & Fleiss (1979) data: F = MSB / MSW on 5 and 18 df, MSB / MSE on 5 and 15.
+.sf_p <- function(err, df2) { s <- .icc_ms(fx("mat_sf79"))
+  2 * pf(s$MSR / s[[err]], 5, df2, lower.tail = FALSE) }
+s0_assert("ICC-P-1", "icc", "p_value", "mat_sf79", .sf_p("MSW", 18), 1e-12, "independent",
+  "F test, McGraw & Wong 1996 Table 8",
+  quote(corr_icc(fx("mat_sf79"), model = "1way")$.p_value))
+s0_assert("ICC-P-2K", "icc", "p_value", "mat_sf79", .sf_p("MSE", 15), 1e-12, "independent",
+  "average ratings have the same test as single ones",
+  quote(corr_icc(fx("mat_sf79"), unit = "average")$.p_value))
+s0_assert("ICC-TEST-CI", "icc", "p_value", "mat_sf79", 0.05, 1e-10, "identity",
+  "testing the lower 95% limit gives p = .05",
+  quote(local({ f <- corr_icc(fx("mat_sf79"), type = "consistency")
+    test(f, null = f$.ci_lower)$p_value })))
+s0_assert("ICC-CI-90", "icc", "ci_lower", "mat_sf79", 0.10, 1e-10, "identity",
+  "ci() at another level is still the F interval",
+  quote(local({ f <- corr_icc(fx("mat_sf79"), type = "consistency")
+    test(f, null = ci(f, level = .9)[["lower"]])$p_value })))
+# ICC .2 with k raters: MSB / MSW is (1 + .2 (k - 1)) / .8 times an F.
+.icc_pw <- function(n, k) { cr <- qf(c(.025, .975), n - 1, n * (k - 1)) * .8 / (1 + .2 * (k - 1))
+  pf(cr[1], n - 1, n * (k - 1)) + pf(cr[2], n - 1, n * (k - 1), lower.tail = FALSE) }
+.icc_n <- function(k) { n <- 3; while (.icc_pw(n, k) < .8) n <- n + 1; n }
+for (.k in c(2, 5, 10)) s0_assert(paste0("ICC-SIZE-", .k), "icc", "size", "mat_sf79",
+  .icc_n(.k), 1e-9, "independent", "F test, one-way model, ICC .2, 80% power",
+  bquote(size(corr_icc(fx("mat_sf79"), model = "1way"), r1 = .2, n_r = .(.k))$n))
+
+# Micro MCC. Its z against chance equals kappa's under independence:
+# Fleiss, Cohen & Everitt (1969), eq. (14).
+tr_fixture("tab_mim", rbind(c(60, 8, 12), c(9, 6, 2), c(10, 3, 5)))
+.mim_z <- local({ P <- fx("tab_mim") / 115; a <- rowSums(P); b <- colSums(P); pe <- sum(a * b)
+  (sum(diag(P)) - pe) / sqrt((pe + pe^2 - sum(a * b * (a + b))) / 115) })
+s0_assert("MIM-CHANCE-P", "mcc", "p_value", "tab_mim", 2 * pnorm(-abs(.mim_z)), 1e-12,
+  "independent", "Fleiss, Cohen & Everitt 1969 eq. (14)",
+  quote(corr_mcc(conf_mat = fx("tab_mim"), estimand = "miM", warn = FALSE)$.p_value))
+s0_assert("MIM-TEST", "mcc", "p_value", "tab_mim", 2 * pnorm(-abs(.mim_z)), 1e-12,
+  "independent", "test() uses the chance value by default",
+  quote(test(corr_mcc(conf_mat = fx("tab_mim"), estimand = "miM", warn = FALSE))$p_value))
+# Three even classes: the lowest value is at predicted margins 2/3, 1/3, 0.
+tr_fixture("tab_even3", rbind(c(0, 10, 0), c(10, 0, 0), c(5, 5, 0)))
+s0_assert("MCC-NORM-MIN", "mcc", "min_mcc", "tab_even3", -(1 / 3) / sqrt(2 / 3 * 4 / 9),
+  1e-6, "independent", "closed form for even classes",
+  quote(corr_mcc(conf_mat = fx("tab_even3"), normalize = TRUE, warn = FALSE)$.min_mcc))
+
+# Polychoric. 2x2: the two-step estimate is ML, so its SE is the tetrachoric one.
+s0_assert("POLY-SE-2X2", "polychoric", "se", "tab_2x2_a",
+  corr_tetrachoric(tab = fx("tab_2x2_a"))$.se, 1e-5, "identity", "equals corr_tetrachoric()",
+  quote(corr_polychoric(tab = fx("tab_2x2_a"))$.se))
+# 5x5, latent rho .7, cells at their expected counts. Reference: the influence of each cell,
+# by adding a little to it and refitting, which uses no formula for the SE.
+.poly_tab <- local({ cp <- qnorm(1:4 / 5); b <- c(-Inf, cp, Inf)
+  1000 * t(vapply(1:5, function(i) vapply(1:5, function(j) integrate(function(u) dnorm(u) *
+    (pnorm((b[j + 1] - .7 * u) / sqrt(.51)) - pnorm((b[j] - .7 * u) / sqrt(.51))),
+    b[i], b[i + 1], rel.tol = 1e-11)$value, 0), numeric(5))) })
+tr_fixture("tab_poly5", .poly_tab)
+.poly_ref <- local({ r <- function(m) corr_polychoric(tab = m)$.estimate
+  h <- vapply(1:25, function(k) { u <- d <- .poly_tab; u[k] <- u[k] + .5; d[k] <- d[k] - .5
+    1000 * (r(u) - r(d)) }, 0)
+  sqrt(sum(.poly_tab * h^2)) / 1000 })
+s0_assert("POLY-SE-THRESH", "polychoric", "se", "tab_poly5", .poly_ref, 2e-5, "independent",
+  "numeric influence of each cell; the SE with thresholds fixed is 12% smaller",
+  quote(corr_polychoric(tab = fx("tab_poly5"))$.se))
+tr_fixture("ps_xy", local({ x <- qnorm((1:120 - .5) / 120)
+  e <- qnorm((((1:120) * 50) %% 121) / 121)
+  cbind(x, findInterval(.7 * x + .7 * e, c(-1, -.3, .3, 1))) }))
+s0_assert("POLYSERIAL-SE", "polyserial", "se", "ps_xy", 1, 0.03, "independent",
+  "ratio to the jackknife SE",
+  quote(local({ x <- fx("ps_xy")[, 1]; y <- fx("ps_xy")[, 2]; n <- length(x)
+    f <- corr_polyserial(x, y)
+    j <- vapply(seq_len(n), function(i) corr_polyserial(x[-i], y[-i])$.estimate, 0)
+    f$.se / sqrt((n - 1) / n * sum((j - mean(j))^2)) })))
+
+tr_fixture("hoeff_x", matrix(1:12))
+# Planning at the fit's own n and estimate uses the fit's own SE: expected counts make
+# the two exact for polychoric.
+s0_assert("POLY-POWER", "polychoric", "power", "tab_poly5",
+  local({ f <- corr_polychoric(tab = .poly_tab); z <- atanh(f$.estimate) / f$.z_se / sqrt(100)
+    pnorm(z - qnorm(.975)) + pnorm(-z - qnorm(.975)) }), 1e-6, "identity",
+  "power at n = 10 of 1000, from the SE in the fit",
+  quote(power(corr_polychoric(tab = fx("tab_poly5")), n = 10)$power))
+
+# Hoeffding's D. 5% and 1% points of (pi^4 / 2) n D / 30 for continuous data.
+for (.q in list(c(2.844, .05), c(4.230, .01))) s0_assert(
+  paste0("HOEFF-BKR-", .q[2]), "hoeffding_d", "p_value", "hoeff_x", .q[2], 5e-5, "published",
+  "Blum, Kiefer & Rosenblatt 1961, Table II",
+  bquote(local({ l <- sort(as.vector(outer(1 / (pi * 1:80)^2, 1 / (pi * 1:80)^2)), TRUE)
+    corrInfer:::.pchisq_mix(.(.q[1]) * 2 / pi^4 - (1 / 36 - sum(l)), l) })))
+s0_assert("HOEFF-U-MONO", "hoeffding_d", "estimate", "hoeff_x", 1, 1e-12, "published",
+  "Hoeffding 1948: the unbiased D is 1/30 for a strictly increasing relation",
+  quote(corr_hoeffding(1:12, (1:12)^3, estimator = "unbiased", n_boot = 2L)$.estimate))
+s0_assert("HOEFF-TEST", "hoeffding_d", "p_value", "hoeff_x", 1, 1e-9, "identity",
+  "test() of D = 0 is the p-value in the fit",
+  quote(local({ f <- corr_hoeffding(1:300, sin(1:300), n_boot = 5L)
+    as.numeric(identical(test(f)$p_value, f$.p_value)) })))

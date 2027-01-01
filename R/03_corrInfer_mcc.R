@@ -103,68 +103,54 @@ suggest_method <- function(n_eff, mcc = NULL, n_class = 2L) {
     phi / abs(phi_min)
 }
 
-#' Theoretical minimum MCC for a given true-class distribution
+#' Lowest value an MCC can take for a given true-class distribution
 #'
-#' Solves: min_p -(t\u00b7p)/sqrt((1-t\u00b7t)(1-p\u00b7p))
-#' subject to: p >= 0, sum(p) = 1, p_i <= 1-t_i  (zero-diagonal constraint).
-#'
-#' K=2: closed-form (phi_min = -1 always).
-#' K>=3: multi-start constrained optimisation via constrOptim().
+#' The worst classifier puts nothing on the diagonal, so this minimises over
+#' predicted margins p with sum(p) = 1 and 0 <= p_k <= 1 - t_k.
+#' K = 2: -1. miM: -1/(K-1), whatever t is. Otherwise found numerically from
+#' fixed starting points, so it uses no random numbers.
 #' @noRd
-.min_mcc_given_t <- function(t_vec, n_starts = 20L, tol = 1e-9) {
+.min_mcc_given_t <- function(t_vec, estimand = "miM_star") {
     K <- length(t_vec)
-    if (K == 1L) return(NA_real_)
-    if (K == 2L) {
-        p <- rev(t_vec)
-        G <- 1 - sum(t_vec^2);  H <- 1 - sum(p^2)
-        if (G < .Machine$double.eps || H < .Machine$double.eps)
-            return(NA_real_)
-        return(-sum(t_vec * p) / sqrt(G * H))
+    if (K == 1L || max(t_vec) >= 1) return(NA_real_)
+    if (estimand == "miM") return(-1 / (K - 1))
+    if (K == 2L) return(-1)
+    G    <- 1 - sum(t_vec^2);  odds <- t_vec / (1 - t_vec)
+    obj  <- if (estimand == "maM")
+                function(p) -mean(sqrt(odds * p / (1 - p)))
+            else
+                function(p) -sum(t_vec * p) / sqrt(G * (1 - sum(p^2)))
+    cap  <- 1 - t_vec
+    # nearest point of {sum(p) = 1, 0 <= p <= cap}
+    proj <- function(v) {
+        f <- function(s) sum(pmin(pmax(v + s, 0), cap)) - 1
+        r <- stats::uniroot(f, c(-max(v) - 1, 1 - min(v)), tol = 1e-13)$root
+        pmin(pmax(v + r, 0), cap)
     }
-    G <- 1 - sum(t_vec^2)
-    objective <- function(p) {
-        H <- max(0, 1 - sum(p^2))
-        if (H < .Machine$double.eps) return(1e10)
-        -sum(t_vec * p) / sqrt(G * H)
+    best <- Inf
+    starts <- c(list(rep(1 / K, K)), lapply(seq_len(K), function(k) as.numeric(seq_len(K) == k)))
+    for (v in starts) {
+        o <- stats::optim(v, function(v) obj(proj(v)), method = "Nelder-Mead",
+                          control = list(maxit = 2000L * K, reltol = 1e-12))
+        o <- stats::optim(o$par, function(v) obj(proj(v)), method = "Nelder-Mead",
+                          control = list(maxit = 2000L * K, reltol = 1e-12))
+        best <- min(best, o$value)
     }
-    grad_obj <- function(p) {
-        dp <- sum(t_vec * p);  hp <- 1 - sum(p^2)
-        if (hp < .Machine$double.eps) return(rep(0, K))
-        -(t_vec / sqrt(hp) + dp * p / hp^1.5) / sqrt(G)
-    }
-    eps_eq <- 1e-8
-    U  <- rbind(diag(K), -diag(K), rep(1, K), -rep(1, K))
-    ci <- c(rep(0, K), -(1 - t_vec), 1 - eps_eq, -(1 + eps_eq))
-    best_val <- Inf
-    make_start <- function() {
-        p <- rexp(K)
-        p <- pmin(p, 1 - t_vec - 1e-6);  p <- pmax(p, 1e-8);  p / sum(p)
-    }
-    starts <- list(
-        { p <- pmax(1e-6, pmin(rep(1/K, K), 1 - t_vec - 1e-6)); p / sum(p) },
-        { p <- rep(1e-6, K); p[(which.max(t_vec) %% K) + 1L] <- 1 - (K-1)*1e-6; p }
-    )
-    # Save and restore global RNG state so random starts do not contaminate
-    # the caller's RNG \u2014 critical when .min_mcc_given_t() is called inside
-    # a bootstrap loop (otherwise every resample draws the same row indices).
-    old_seed <- if (exists(".Random.seed", envir = .GlobalEnv, inherits = FALSE))
-        get(".Random.seed", envir = .GlobalEnv) else NULL
-    set.seed(42L)
-    for (s in seq_len(n_starts)) starts[[s + 2L]] <- make_start()
-    if (!is.null(old_seed))
-        assign(".Random.seed", old_seed, envir = .GlobalEnv)
-    else
-        rm(".Random.seed", envir = .GlobalEnv)
-    for (p0 in starts) {
-        if (any(U %*% p0 - ci < -1e-6)) next
-        res <- tryCatch(
-            constrOptim(p0, objective, grad_obj, ui = U, ci = ci,
-                        control = list(reltol = tol, maxit = 5000L)),
-            error = function(e) NULL
-        )
-        if (!is.null(res) && res$value < best_val) best_val <- res$value
-    }
-    if (is.infinite(best_val)) NA_real_ else best_val
+    best
+}
+
+#' Add the lowest attainable value and the rescaled estimate to a fit
+#'
+#' [0.32.20] B-162. Negative values are divided by the size of the lowest
+#' attainable value, so that the worst possible classifier scores -1. Values of 0
+#' and above are unchanged. The interval is rescaled the same way; it treats the
+#' true-class distribution as known.
+#' @noRd
+.normalize_mcc_fit <- function(fit) {
+    fit$.est_norm   <- .normalize_phi(fit$.estimate, fit$.min_mcc)
+    fit$.lower_norm <- .normalize_phi(unname(fit$.ci_lower), fit$.min_mcc)
+    fit$.upper_norm <- .normalize_phi(unname(fit$.ci_upper), fit$.min_mcc)
+    fit
 }
 
 
@@ -651,7 +637,7 @@ parse_mcc_input <- function(data        = NULL,
         NA_character_
 
     # -- Theoretical minimum MCC (only computed when normalize = TRUE) -----------
-    phi_min <- if (normalize) .min_mcc_given_t(t_vec) else NA_real_
+    phi_min <- if (normalize) .min_mcc_given_t(t_vec, estimand) else NA_real_
 
     # -- Degenerate single-class -----------------------------------------------
     if (nClass == 1L) {
@@ -800,6 +786,29 @@ parse_mcc_input <- function(data        = NULL,
         }
     }
 
+    # -- miM: chance value from the margins ------------------------------------
+    # [0.32.20] B-161. With unrelated labels miM averages (K sum(t p) - 1)/(K - 1),
+    # which is 0 only when a margin is even. Until 0.32.19 it was tested against 0.
+    # The chance value is estimated from the same subjects, so the SE of the test
+    # is that of miM - chance. It is taken at independence, as Fleiss, Cohen &
+    # Everitt (1969) do for kappa: with classes at 80/15/5 and n = 50 this rejects
+    # 4% of the time under independence, and the SE at the data 14%.
+    chance <- null_se <- V1 <- NULL
+    if (estimand == "miM" && !is.na(MCC)) {
+        chance  <- (nClass * sum(t_vec * p_vec) - 1) / (nClass - 1)
+        d       <- nClass / (nClass - 1) *
+                   (diag(nClass) - matrix(p_vec, nClass, nClass) -
+                    matrix(t_vec, nClass, nClass, byrow = TRUE))
+        V       <- function(P) max(0, sum(P * d^2) - sum(P * d)^2)
+        V1      <- V(prMat)                                   # at the data, for planning
+        null_se <- sqrt(V(outer(t_vec, p_vec)) / N_eff)
+        if (method != "bootstrap" && null_se > 0) {
+            z0      <- (MCC - chance) / null_se
+            p_value <- switch(ha, "two-sided" = 2 * pnorm(-abs(z0)),
+                              "greater" = pnorm(-z0), "less" = pnorm(z0))
+        }
+    }
+
     # -- Assemble corr_fit -----------------------------------------------------
     fit <- new_corr_fit(
         .estimate     = MCC,
@@ -846,6 +855,9 @@ parse_mcc_input <- function(data        = NULL,
     )
 
     # -- Normalization (optional, post-hoc) ------------------------------------
+    if (!is.null(null_se)) {
+        fit$.null <- chance;  fit$.null_se <- null_se;  fit$.null_V1 <- V1
+    }
     if (normalize) fit <- .normalize_mcc_fit(fit)
     .post_process_fit(fit)
 }
@@ -869,16 +881,18 @@ parse_mcc_input <- function(data        = NULL,
 #'   \code{"auto"} (default) selects \code{"atanh"} for measures bounded on
 #'   minus-1 to 1 and \code{"logit"} for measures bounded on 0 to 1.
 #'   \code{"none"} produces raw-scale symmetric CIs.
-#' @param estimand    "miM_star" (default), "maM", or "miM"
+#' @param estimand    "miM_star" (default), "maM", or "miM". Unrelated labels give miM
+#'                    an average above 0 when classes are unequal. The p-value,
+#'                    \code{test()}, \code{power()} and \code{size()} use that chance
+#'                    value, estimated from the margins, unless another is given.
 #' @param ha          Alternative hypothesis: "two-sided", "greater", "less"
 #' @param w           Observation weight vector (A/D only)
 #' @param n_boot      Bootstrap resamples when method = "bootstrap" (default 2000)
 #' @param warn        If FALSE, suppress asymptotic validity warnings
-#' @param normalize   If TRUE, populate .min_mcc (theoretical minimum for this
-#'                    class distribution) and add .est_norm, .lower_norm,
-#'                    .upper_norm (piecewise normalized onto (-1, 1) preserving
-#'                    zero). When FALSE (default), .min_mcc is NA_real_ and the
-#'                    constrained optimization is skipped entirely.
+#' @param normalize   If TRUE, also give the lowest value attainable with these true
+#'                    classes (.min_mcc) and the estimate and interval with their
+#'                    negative part divided by its size (.est_norm, .lower_norm,
+#'                    .upper_norm), so that the worst possible classifier scores -1.
 #' @return S3 object of class "corr_fit" with measure = "mcc"
 #' @export
 corr_mcc <- function(data        = NULL,
@@ -929,6 +943,40 @@ corr_mcc <- function(data        = NULL,
         )
     }
     fit
+}
+
+
+#' Planning for miM against its chance value
+#'
+#' [0.32.20] B-161. Takes the chance value and the variance of (miM - chance)
+#' from the fit, so the margins are those of the pilot data. Gives power when n is
+#' supplied and the smallest n when power is.
+#' @noRd
+.miM_plan <- function(x, n, power, r1, alpha, ha) {
+    r1    <- r1 %||% x$.estimate;  r0 <- x$.null
+    alpha <- alpha %||% x$.alpha %||% 0.05
+    s0    <- sqrt(x$.n_eff) * x$.null_se;  s1 <- sqrt(x$.null_V1)
+    za    <- qnorm(1 - alpha / if (ha == "two-sided") 2 else 1)
+    f     <- function(n) {
+        up <- pnorm((sqrt(n) * (r1 - r0) - za * s0) / s1)
+        lo <- pnorm((-sqrt(n) * (r1 - r0) - za * s0) / s1)
+        switch(ha, "two-sided" = up + lo, "greater" = up, "less" = lo)
+    }
+    out <- list(r0 = r0, r1 = r1, alpha = alpha, scale = "original", ha = ha,
+                measure = "mcc", estimand = "miM", variance_src = "delta, chance value estimated",
+                margins_src = "from fit")
+    if (is.null(power)) {
+        n <- n %||% x$.n
+        return(structure(c(list(power = f(n), n = n), out), class = "corr_power"))
+    }
+    if (r1 == r0 || (ha == "greater" && r1 < r0) || (ha == "less" && r1 > r0))
+        stop("size(): r1 must differ from the chance value, ", signif(r0, 3),
+             ", in the direction of ha.", call. = FALSE)
+    hi <- 4;  while (f(hi) < power && hi < 1e9) hi <- hi * 2
+    lo <- hi / 2
+    while (hi - lo > 1) { m <- (lo + hi) %/% 2; if (f(m) >= power) hi <- m else lo <- m }
+    structure(c(list(n = hi, power = power, power_target = power,
+                     power_achieved = f(hi)), out), class = "corr_size")
 }
 
 

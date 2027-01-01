@@ -384,6 +384,8 @@ test.corr_fit <- function(x, null = 0,
         return(.test_brier(x, if (!default_null) null, ha))
     }
     if (concordance && default_null) null <- x$.null %||% 0.5   # HUM: 1/K!
+    if (default_null && identical(x$.estimand, "miM"))
+        null <- x$.null %||% 0                                 # B-161, 0.32.20
     # [0.32.16] micro-OVR's chance value is estimated, so its SE enters the test.
     if (default_null && !is.null(x$.null_se)) {
         z <- (x$.estimate - null) / x$.null_se;  df <- x$.t_df %||% Inf
@@ -443,6 +445,30 @@ test.corr_fit <- function(x, null = 0,
             se        = se_used, scale = scale, p_value = p, ha = ha,
             measure   = x$.measure, estimand = x$.estimand,
             method    = x$.method, n = x$.n, n_eff = x$.n_eff
+        ), class = "corr_test"))
+    }
+
+    # -- ICC: F test [0.32.20, B-168] ------------------------------------------
+    if (identical(x$.measure, "icc")) {
+        if (!isTRUE(null < 1)) stop("test(): null must be below 1.", call. = FALSE)
+        ft <- .icc_F(.icc_ms(x), x$.icc_form, null, ha)
+        return(structure(list(
+            estimate = x$.estimate, null = null, statistic = ft$F, se = NA_real_,
+            scale = "F", p_value = ft$p_value, ha = ha, measure = x$.measure,
+            estimand = x$.estimand, method = x$.method, n = x$.n, n_eff = x$.n_eff,
+            df = c(ft$df1, ft$df2)
+        ), class = "corr_test"))
+    }
+
+    # -- Hoeffding's D = 0: the fit's own test of independence [0.32.20, B-169] --
+    if (identical(x$.measure, "hoeffding_d") && isTRUE(all.equal(null, 0))) {
+        if (ha == "less") stop("test(): D cannot be below 0 under dependence; ",
+                               "use ha = \"greater\".", call. = FALSE)
+        return(structure(list(
+            estimate = x$.estimate, null = 0, statistic = x$.n * x$.estimate / 30,
+            se = NA_real_, scale = x$.p_method, p_value = x$.p_value, ha = ha,
+            measure = x$.measure, estimand = x$.estimand, method = x$.method,
+            n = x$.n, n_eff = x$.n_eff
         ), class = "corr_test"))
     }
 

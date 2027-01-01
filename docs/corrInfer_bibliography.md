@@ -33,7 +33,7 @@ is itself a Stage 0 finding, recorded in `stage0_report.tsv`.
 
 4. Tamura J, Itaya Y, Hayashi K, Yamamoto K. Statistical inference of the Matthews correlation coefficient for multiclass classification. arXiv:2503.06450 [stat.ME]. 2025 Mar 9. **[V]**
 
-5. Hawkins DM. A U-statistic approach to multivariate cluster analysis. In: Fisher NI, editor. Statistics and Computing. Berlin: Springer; 1989. **[U]**
+5. Hawkins DL. Using U statistics to derive the asymptotic distribution of Fisher's Z statistic. Am Stat. 1989;43(4):235–7. **[V]**
 
 **Reference implementations**
 

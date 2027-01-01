@@ -995,6 +995,8 @@ corr_auc <- function(score, label, data = NULL, positive = NULL,
                                 scale = NULL,
                                 ha = c("two-sided", "greater", "less"),
                                 prop = NULL, ...) {
+        if (identical(x$.estimand, "miM") && is.null(r0))
+            return(.miM_plan(x, n, NULL, r1, alpha, match.arg(ha)))
         if (!isTRUE(x$.measure %in% .CONCORDANCE))
             return(.power_corr_fit_pre_auc(x = x, n = n, r0 = r0 %||% 0, r1 = r1,
                        alpha = alpha, scale = scale, ha = ha, ...))
@@ -1017,6 +1019,8 @@ corr_auc <- function(score, label, data = NULL, positive = NULL,
                                scale = NULL,
                                ha = c("two-sided", "greater", "less"),
                                prop = NULL, ...) {
+        if (identical(x$.estimand, "miM") && is.null(r0))
+            return(.miM_plan(x, NULL, power, r1, alpha, match.arg(ha)))
         if (!isTRUE(x$.measure %in% .CONCORDANCE))
             return(.size_corr_fit_pre_auc(x = x, power = power, r0 = r0 %||% 0,
                        r1 = r1, alpha = alpha, scale = scale, ha = ha, ...))

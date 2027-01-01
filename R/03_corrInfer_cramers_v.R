@@ -739,10 +739,16 @@ print.corr_fit <- function(x, digits = 3, ...) {
     }
 
     if (!is.na(x$.p_value))
-        cat(sprintf("  p-value  : %s  (H\u2080: \u03c6 = 0)\n",
-                    .fmt_pval(x$.p_value, digits)))
+        cat(sprintf("  p-value  : %s  (H\u2080: \u03c6 = %s)\n",
+                    .fmt_pval(x$.p_value, digits),
+                    if (is.null(x$.null_se)) "0"
+                    else sprintf("%.*f, the value expected by chance", digits, x$.null)))
     if (!is.null(x$.n_boot) && !is.na(x$.n_boot))
         cat(sprintf("  Resamples: %d\n", as.integer(x$.n_boot)))
+    if (!is.na(x$.est_norm %||% NA_real_))
+        cat(sprintf("  Rescaled : %.*f  [%.*f, %.*f]  (lowest attainable value here: %.*f)\n",
+                    digits, x$.est_norm, digits, x$.lower_norm, digits, x$.upper_norm,
+                    digits, x$.min_mcc))
     invisible(x)
 }
 

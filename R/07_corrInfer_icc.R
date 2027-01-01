@@ -47,10 +47,10 @@
 #   This is novel: existing software (irr, psych) provides only F-dist CIs.
 #   The jackknife SE enables paired compare() across studies sharing subjects.
 #
-# -- Power and sample size (Donner & Eliasziw 1987) ----------------------------
-#   ICC is tested via Fisher z transformation: atanh(ICC) ~ N(atanh(\u03c1), 1/(n_s\u22123)).
-#   This is an approximation (exact distribution uses noncentral F) but is
-#   standard practice (Donner 1979; Fleiss 1986) and accurate for n_s \u2265 20.
+# -- Test, power and sample size ------------------------------------------------
+#   [0.32.20] B-168. F tests, as in McGraw & Wong (1996) Table 8; see .icc_F().
+#   Until 0.32.19 the p-value, power() and size() used 1/sqrt(n_s - 3) on the
+#   Fisher z scale, which is right only for two raters and single ratings.
 #
 # -- Relationship to other measures --------------------------------------------
 #   ICC(2,1) agreement = weighted \u03ba under intraclass weights (Fleiss 1971)
@@ -68,9 +68,10 @@
 #   #2  ANOVA components    .icc_anova()
 #   #3  Point estimates     .icc_estimates()
 #   #4  F-dist CI           .icc_ci()
+#   #4b F test, power       .icc_F(), .icc_power()
 #   #5  Jackknife h\u2081        .h1_icc()
 #   #6  Primary fitter      corr_icc()
-#   #7  power() / size()    ICC extensions
+#   #7  power, size, ci     ICC extensions
 #   #8  Paired compare      .paired_icc()
 #   #9  .paired_hawkins()   adds ICC dispatch
 #   #10 print / tidy        corr_fit extensions
@@ -261,6 +262,71 @@
 }
 
 
+## == #4b  F test ==============================================================
+
+#' F test that an ICC equals rho0
+#'
+#' ICC(1,.) and ICC(3,.): MSB / MSerror = lambda F, with
+#' lambda = (1 + (k-1) rho) / (1 - rho). Exact for normal data.
+#' ICC(2,.): McGraw & Wong (1996) Table 8, MSB / (a MSC + b MSE) with Satterthwaite
+#' degrees of freedom. At rho0 = 0 this is MSB / MSE, and exact.
+#' A null for an average-rating ICC is first put on the single-rating scale.
+#'
+#' @param av list with MSB, MSW, MSC, MSE, n_s, n_r
+#' @noRd
+.icc_F <- function(av, form, rho0 = 0, ha = "two-sided") {
+    n <- av$n_s;  k <- av$n_r
+    if (grepl("k)", form, fixed = TRUE)) rho0 <- rho0 / (k - (k - 1) * rho0)
+    fam <- substr(form, 5L, 5L)
+    df1 <- n - 1
+    if (fam == "2") {
+        a   <- k * rho0 / (n * (1 - rho0))
+        b   <- 1 + k * rho0 * (n - 1) / (n * (1 - rho0))
+        den <- a * av$MSC + b * av$MSE
+        Fv  <- av$MSB / den
+        df2 <- den^2 / ((a * av$MSC)^2 / (k - 1) + (b * av$MSE)^2 / ((n - 1) * (k - 1)))
+    } else {
+        err <- if (fam == "1") av$MSW else av$MSE
+        df2 <- if (fam == "1") n * (k - 1) else (n - 1) * (k - 1)
+        Fv  <- av$MSB / err * (1 - rho0) / (1 + (k - 1) * rho0)
+    }
+    if (!is.finite(Fv) || !is.finite(df2))
+        return(list(F = NA_real_, df1 = df1, df2 = NA_real_, p_value = NA_real_))
+    up <- pf(Fv, df1, df2, lower.tail = FALSE);  lo <- pf(Fv, df1, df2)
+    list(F = Fv, df1 = df1, df2 = df2,
+         p_value = switch(ha, "two-sided" = min(1, 2 * min(up, lo)),
+                          "greater" = up, "less" = lo))
+}
+
+#' Power of .icc_F() for n subjects and k raters
+#'
+#' @param c_r rater variance over error variance; used by ICC(2,.) only
+#' @noRd
+.icc_power <- function(n, k, form, rho0, rho1, alpha, ha, c_r = 0) {
+    if (n < 3) return(0)
+    if (grepl("k)", form, fixed = TRUE)) {
+        rho0 <- rho0 / (k - (k - 1) * rho0);  rho1 <- rho1 / (k - (k - 1) * rho1)
+    }
+    fam <- substr(form, 5L, 5L);  df1 <- n - 1
+    if (fam == "2") {
+        # mean squares expected at the alternative, in units of the error variance
+        EB  <- 1 + k * rho1 * (1 + c_r) / (1 - rho1);  EC <- 1 + n * c_r
+        a   <- k * rho0 / (n * (1 - rho0))
+        b   <- 1 + k * rho0 * (n - 1) / (n * (1 - rho0))
+        D   <- a * EC + b
+        lam <- EB / D
+        df2 <- D^2 / ((a * EC)^2 / (k - 1) + b^2 / ((n - 1) * (k - 1)))
+    } else {
+        L   <- function(r) (1 + (k - 1) * r) / (1 - r)
+        lam <- L(rho1) / L(rho0)
+        df2 <- if (fam == "1") n * (k - 1) else (n - 1) * (k - 1)
+    }
+    q  <- if (ha == "two-sided") alpha / 2 else alpha
+    up <- pf(qf(1 - q, df1, df2) / lam, df1, df2, lower.tail = FALSE)
+    lo <- pf(qf(q, df1, df2) / lam, df1, df2)
+    switch(ha, "two-sided" = up + lo, "greater" = up, "less" = lo)
+}
+
 ## == #5  Jackknife h\u2081 scores ===================================================
 
 #' Compute subject-level jackknife h\u2081 scores for a single ICC form
@@ -315,6 +381,13 @@
 #' Exact F-distribution bounds for ICC(1,1) and ICC(3,1); Shrout &
 #' Fleiss (1979) eq. (7), an approximation, for ICC(2,1). Average-score CIs derived by
 #' Spearman-Brown transformation of single-score CIs.
+#'
+#' # p-value, power and sample size
+#' F test of ICC = 0. Single and average ratings have the same test. \code{test(fit,
+#' null = )} takes any null. \code{power()} and \code{size()} use the same test;
+#' give \code{n_r} for another number of raters. ICC(2,.) against a null above 0 also
+#' depends on the rater variance over the error variance: taken from the fit, or
+#' given as \code{rater_var}.
 #'
 #' # SE
 #' Jackknife SE (novel) stored in `.se`. This is NOT the SE used for the CI
@@ -375,17 +448,8 @@ corr_icc <- function(Y, model=c("2way","1way"),
     ci_lower <- ci_res$ci_lo[form_key]
     ci_upper <- ci_res$ci_hi[form_key]
 
-    # p-value from F-test
-    p_value <- NA_real_
-    if (!is.na(icc_val) && !is.na(ci_lower)) {
-        # Use Fisher z approximation for p-value (consistent with power)
-        z_icc  <- if (abs(icc_val) < 1 - .Machine$double.eps^0.5) atanh(icc_val) else sign(icc_val)*18
-        z_se_p <- 1 / sqrt(inp$n_s - 3)
-        p_value <- switch(ha,
-            "two-sided" = 2*pnorm(-abs(z_icc)/z_se_p),
-            "greater"   = pnorm(z_icc/z_se_p, lower.tail=FALSE),
-            "less"      = pnorm(z_icc/z_se_p))
-    }
+    # [0.32.20] B-168. F test of ICC = 0; the same test for single and average.
+    p_value <- .icc_F(av, icc_form, 0, ha)$p_value
 
     # Jackknife h\u2081 (novel)
         # Jackknife h1 -- gated by compute_h1=FALSE in simulation for speed
@@ -437,50 +501,46 @@ corr_icc <- function(Y, model=c("2way","1way"),
 }
 
 
-## == #7  power() and size() extensions ========================================
+## == #7  power(), size() and ci() =============================================
+
+#' Shared arguments for planning an ICC study
+#' @noRd
+.icc_plan_args <- function(x, r0, r1, n_r, rater_var, fn) {
+    r1 <- r1 %||% x$.estimate
+    k  <- n_r %||% x$.n_r
+    if (is.null(r1) || is.na(r1)) stop(fn, "(): supply r1, the ICC to detect.", call. = FALSE)
+    if (!isTRUE(k >= 2)) stop(fn, "(): n_r, the number of raters, must be 2 or more.", call. = FALSE)
+    lo <- if (identical(x$.unit, "average")) -Inf else -1 / (k - 1)
+    if (!isTRUE(r0 < 1 && r1 < 1 && r0 > lo && r1 > lo))
+        stop(fn, "(): r0 and r1 are ICCs and must lie below 1",
+             if (is.finite(lo)) sprintf(" and above %.3f", lo), ".", call. = FALSE)
+    # rater variance over error variance, from the fit unless given
+    cr <- rater_var %||% max(0, (x$.MSC / x$.MSE - 1) / x$.n_s)
+    list(r0 = r0, r1 = r1, k = k, cr = if (is.finite(cr)) cr else 0)
+}
 
 {
     .power_corr_fit_pre_icc <- power.corr_fit
 
     #' @noRd
-    power.corr_fit <- function(x, n=NULL, r0=0, r1=NULL, alpha=NULL,
+    power.corr_fit <- function(x, n = NULL, r0 = 0, r1 = NULL, alpha = NULL,
                                 scale = NULL,
-                                ha=c("two-sided","greater","less"), ...,
-                         test_assumptions  = FALSE,
-                         alpha_assumptions = 0.05) {
-        scale <- match.arg(scale);  ha <- match.arg(ha)
-        alpha_use <- alpha %||% x$.alpha %||% 0.05
-
+                                ha = c("two-sided","greater","less"),
+                                n_r = NULL, rater_var = NULL, ...) {
+        ha <- match.arg(ha)
         if (!isTRUE(x$.measure == "icc"))
-            return(.power_corr_fit_pre_icc(x=x, n=n, r0=r0, r1=r1, alpha=alpha,
-                                            scale=scale, ha=ha, ...))
-
-        # Fisher z approximation (Donner 1979): n_s subjects, z_se = 1/sqrt(n_s-3)
-        icc1_use <- r1 %||% x$.estimate
-        n_use    <- n  %||% x$.n_s
-        if (is.null(icc1_use) || is.na(icc1_use))
-            stop("power(): supply r1 = target ICC.", call.=FALSE)
-        if (is.null(n_use) || is.na(n_use))
-            stop("power(): supply n = number of subjects.", call.=FALSE)
-        if (n_use <= 3L)
-            return(structure(list(power=NA_real_), class="corr_power"))
-
-        z1   <- atanh(icc1_use);  z0 <- atanh(r0)
-        z_se <- 1 / sqrt(n_use - 3)
-        z_crit <- qnorm(1 - alpha_use / if (ha == "two-sided") 2 else 1)
-        ncp  <- abs(z1 - z0) / z_se
-        pwr  <- switch(ha,
-            "two-sided" = pnorm(ncp - z_crit) + pnorm(-ncp - z_crit),
-            "greater"   = pnorm(ncp - z_crit),
-            "less"      = pnorm(-ncp - z_crit))
-
+            return(.power_corr_fit_pre_icc(x = x, n = n, r0 = r0, r1 = r1, alpha = alpha,
+                                           scale = scale, ha = ha, ...))
+        a     <- .icc_plan_args(x, r0, r1, n_r, rater_var, "power")
+        alpha <- alpha %||% x$.alpha %||% 0.05
+        n     <- n %||% x$.n_s
         structure(list(
-            power=pwr, n=n_use, r0=r0, r1=icc1_use, alpha=alpha_use,
-            scale=scale, ha=ha,
-            n_r=x$.n_r %||% NA_integer_,
-            icc_form=x$.icc_form %||% NA_character_,
-            measure="icc", variance_src="Fisher_z_approx"
-        ), class="corr_power")
+            power = .icc_power(n, a$k, x$.icc_form, a$r0, a$r1, alpha, ha, a$cr),
+            n = n, r0 = a$r0, r1 = a$r1, alpha = alpha, scale = scale, ha = ha,
+            n_r = a$k, icc_form = x$.icc_form, measure = "icc",
+            estimand = x$.icc_form, variance_src = "F test",
+            margins_src = paste(a$k, "raters")
+        ), class = "corr_power")
     }
 }
 
@@ -488,53 +548,63 @@ corr_icc <- function(Y, model=c("2way","1way"),
     .size_corr_fit_pre_icc <- size.corr_fit
 
     #' @noRd
-    size.corr_fit <- function(x, power=0.80, r0=0, r1=NULL, alpha=NULL,
+    size.corr_fit <- function(x, power = 0.80, r0 = 0, r1 = NULL, alpha = NULL,
                                scale = NULL,
-                               ha=c("two-sided","greater","less"), ...,
-                         test_assumptions  = FALSE,
-                         alpha_assumptions = 0.05) {
-        scale <- match.arg(scale);  ha <- match.arg(ha)
-        alpha_use <- alpha %||% x$.alpha %||% 0.05
-
+                               ha = c("two-sided","greater","less"),
+                               n_r = NULL, rater_var = NULL, ...) {
+        ha <- match.arg(ha)
         if (!isTRUE(x$.measure == "icc"))
-            return(.size_corr_fit_pre_icc(x=x, power=power, r0=r0, r1=r1,
-                                           alpha=alpha, scale=scale, ha=ha, ...))
-
-        icc1_use <- r1 %||% x$.estimate
-        if (is.null(icc1_use) || is.na(icc1_use))
-            stop("size(): supply r1 = target ICC.", call.=FALSE)
-
-        z1 <- atanh(icc1_use);  z0 <- atanh(r0)
-        z_crit <- qnorm(1 - alpha_use / if (ha == "two-sided") 2 else 1)
-
-        pf_n <- function(n_try) {
-            if (n_try <= 3L) return(0)
-            ncp <- abs(z1-z0) / (1/sqrt(n_try-3))
-            switch(ha,
-                "two-sided" = pnorm(ncp-z_crit) + pnorm(-ncp-z_crit),
-                "greater"   = pnorm(ncp-z_crit),
-                "less"      = pnorm(-ncp-z_crit))
+            return(.size_corr_fit_pre_icc(x = x, power = power, r0 = r0, r1 = r1,
+                                          alpha = alpha, scale = scale, ha = ha, ...))
+        a     <- .icc_plan_args(x, r0, r1, n_r, rater_var, "size")
+        alpha <- alpha %||% x$.alpha %||% 0.05
+        if (!isTRUE(power > alpha && power < 1))
+            stop("size(): power must lie between alpha and 1.", call. = FALSE)
+        if (a$r1 == a$r0 || (ha == "greater" && a$r1 < a$r0) ||
+            (ha == "less" && a$r1 > a$r0))
+            stop("size(): r1 must differ from r0, in the direction of ha.", call. = FALSE)
+        f  <- function(n) .icc_power(n, a$k, x$.icc_form, a$r0, a$r1, alpha, ha, a$cr)
+        hi <- 4
+        while (f(hi) < power) {
+            hi <- hi * 2
+            if (hi > 1e6)
+                stop("size(): power ", power, " is not reached by 1,000,000 subjects. ",
+                     "With few raters, ICC(2,.) against a null above 0 needs more ",
+                     "raters, not more subjects.", call. = FALSE)
         }
-
-        n_lo <- 4L;  n_hi <- 20L
-        for (i in seq_len(30)) { if (pf_n(n_hi) >= power) break; n_hi <- n_hi * 2L }
-        for (i in seq_len(60)) {
-            n_mid <- as.integer((n_lo + n_hi)/2)
-            if (pf_n(n_mid) < power) n_lo <- n_mid else n_hi <- n_mid
-            if (n_hi - n_lo <= 1L) break
-        }
-        n_req <- n_hi
-
+        lo <- if (hi == 4) 2 else hi / 2
+        while (hi - lo > 1) { m <- (lo + hi) %/% 2; if (f(m) >= power) hi <- m else lo <- m }
         structure(list(
-            n=n_req, power=power, power_achieved=pf_n(n_req),
-            r0=r0, r1=icc1_use, alpha=alpha_use,
-            scale=scale, ha=ha,
-            n_r=x$.n_r %||% NA_integer_,
-            icc_form=x$.icc_form %||% NA_character_,
-            measure="icc", variance_src="Fisher_z_approx"
-        ), class="corr_size")
+            n = hi, power = power, power_target = power, power_achieved = f(hi),
+            r0 = a$r0, r1 = a$r1, alpha = alpha, scale = scale, ha = ha,
+            n_r = a$k, icc_form = x$.icc_form, measure = "icc",
+            estimand = x$.icc_form, variance_src = "F test",
+            margins_src = paste(a$k, "raters")
+        ), class = "corr_size")
     }
 }
+
+{
+    .ci_corr_fit_pre_icc <- ci.corr_fit
+
+    # [0.32.20] B-168. At any other level than the fit's, ci() used the jackknife
+    # SE. It now gives the F interval at every level.
+    #' @noRd
+    #' @export
+    ci.corr_fit <- function(x, level = 0.95, scale = "auto", ...) {
+        if (!identical(x$.measure, "icc") || !identical(scale[1L], "auto"))
+            return(.ci_corr_fit_pre_icc(x, level = level, scale = scale, ...))
+        av  <- .icc_ms(x)
+        key <- paste0("icc", substr(x$.icc_form, 5L, 5L), substr(x$.icc_form, 7L, 7L))
+        b   <- .icc_ci(av, .icc_estimates(av), 1 - level)
+        c(lower = unname(b$ci_lo[key]), upper = unname(b$ci_hi[key]))
+    }
+}
+
+#' Mean squares stored in an ICC fit, as .icc_anova() returns them
+#' @noRd
+.icc_ms <- function(x) list(MSB = x$.MSB, MSW = x$.MSW, MSC = x$.MSC, MSE = x$.MSE,
+                            n_s = x$.n_s, n_r = x$.n_r)
 
 
 ## == #8  Paired compare: .paired_icc() ========================================

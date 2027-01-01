@@ -2,8 +2,8 @@ Package: corrInfer
 Type: Package
 Title: Statistical Inference for Correlation Coefficients Across
         Variable Types
-Version: 0.32.17
-Date: 2026-12-30
+Version: 0.32.20
+Date: 2027-01-01
 Authors@R: person(
     given   = "Chris",
     family  = "Patterson",
@@ -20,8 +20,8 @@ RoxygenNote: 7.3.1
 Depends: R (>= 4.1.0)
 Imports: stats, utils, methods
 Suggests: generics, digest, testthat (>= 3.0.0), knitr, rmarkdown
-URL: https://github.com/chrisp-igc/corrInfer
-BugReports: https://github.com/chrisp-igc/corrInfer/issues
+URL: https://github.com/ChrisJPatterson/corrinfer
+BugReports: https://github.com/ChrisJPatterson/corrinfer/issues
 Collate:
     '00_corrInfer_package.R'
     '01_corrInfer_core.R'

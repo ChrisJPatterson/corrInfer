@@ -29,18 +29,11 @@
 #              [= \u2212z_i/sr + \u03c1\u00b7a_j/sr\u00b2]
 #   and \u03c6(\u00b1\u221e) \u00b7 (anything) = 0 (boundary guard \u2014 avoids NaN).
 #
-# Hessian SE: d\u00b2\u2113/d\u03c1\u00b2 at \u03c1 via central finite difference. Same formula as
-# polychoric profile Hessian.
-#
-# Delta-method gradient for compare() paired:
-#   \u2202\u03c1/\u2202z_i = (n \u00b7 \u2202\u2113_i/\u2202\u03c1) / (\u2212d\u00b2\u2113/d\u03c1\u00b2)  [implicit differentiation]
-#   SE(\u03c1) = sqrt(\u03a3_i (\u2202\u03c1/\u2202z_i)\u00b2 / n\u00b2)
-#   Verify: equals Hessian SE to numerical precision.
+# SE and paired compare(): .ps_influence(), one influence value per subject.
 #
 # Dependencies:
 #   source("corrInfer_core.R")
-#   source("corrInfer_polychoric.R")   # supplies .poly_thresholds, .poly_se_hessian,
-#                                      # .poly_d2ll, and the corrInfer_profile.R capture
+#   source("corrInfer_polychoric.R")   # supplies .poly_thresholds
 #
 # Source order:
 #   corrInfer_core.R \u2192 corrInfer_mcc.R \u2192 corrInfer_compare.R \u2192 ...
@@ -50,10 +43,8 @@
 #   #1  Data parser          .parse_polyserial()
 #   #2  Threshold step       .ps_thresholds()       (delegates to .poly_thresholds)
 #   #3  Log-likelihood       .ps_loglik()
-#   #4  Score contribution   .ps_score_i()          (per-observation \u2202\u2113_i/\u2202\u03c1)
+#   #4  Influence, SE        .ps_influence()
 #   #5  Two-step ML          .ps_twostep()
-#   #6  Hessian SE           .ps_se_hessian()
-#   #7  Delta-method dphi    .ps_dphi_vec()
 #   #8  Primary fitter       corr_polyserial()
 #   #9  print / tidy         corr_fit extensions for polyserial fields
 #   #10 profile threshold    .profile_ps_threshold() / breakdown.corr_fit update
@@ -197,58 +188,61 @@
 #' @return Scalar log-likelihood
 #' @noRd
 .ps_loglik <- function(rho, z, y_int, gamma_bounds, w) {
-    sr  <- sqrt(1 - rho^2)
-    eps <- .Machine$double.eps
-    ll  <- 0
-    for (i in seq_along(z)) {
-        k    <- y_int[i]
-        hi_g <- gamma_bounds[k + 1L]
-        lo_g <- gamma_bounds[k]
-        Phi_hi <- if (is.infinite(hi_g) && hi_g > 0) 1
-                  else pnorm((hi_g - rho * z[i]) / sr)
-        Phi_lo <- if (is.infinite(lo_g) && lo_g < 0) 0
-                  else pnorm((lo_g - rho * z[i]) / sr)
-        p  <- max(Phi_hi - Phi_lo, eps)
-        ll <- ll + w[i] * log(p)
-    }
-    ll
+    # [0.32.20] vectorised; pnorm() is exact at +-Inf
+    sr <- sqrt(1 - rho^2)
+    p  <- pnorm((gamma_bounds[y_int + 1L] - rho * z) / sr) -
+          pnorm((gamma_bounds[y_int]      - rho * z) / sr)
+    sum(w * log(pmax(p, .Machine$double.eps)))
 }
 
 
-## == #4  Score contribution ====================================================
+## == #4  Influence values =====================================================
 
-#' Per-observation score \u2202\u2113_i/\u2202\u03c1 for polyserial
+#' Influence of each subject on the polyserial estimate
 #'
-#' Used by .ps_dphi_vec() for the delta-method gradient.
+#' [0.32.20] B-159. Allows for what was estimated before rho: the thresholds of
+#' y, and the mean and SD of x. Until 0.32.19 all three were treated as known.
 #'
-#' Derivation: a_j = (gamma_j - rho*z_i)/sr; score is the ratio of
-#' normal density differences over cell probability. See source for
-#' the full expression.
+#' With s the score of log P(y | z), and I the expected information given z,
+#'   IF_rho = (s_rho - sum_j I[rho, g_j] IF_gj - I[rho, m] z - I[rho, sd] (z^2 - 1)/2)
+#'            / I[rho, rho].
+#' The mean and SD of x enter through z, with scores -d/dz and -z d/dz.
 #'
-#' Boundary guard: \u03c6(\u00b1\u221e) \u00b7 da/d\u03c1 = 0 (since \u03c6(u) \u2192 0 faster than da/d\u03c1 \u2192 \u00b1\u221e).
-#' Implemented by returning 0 when \u03b3_j is \u00b1\u221e.
-#'
-#' @param rho          Correlation \u03c1
-#' @param z_i          Standardised x value for observation i
-#' @param k            Ordinal category (integer 1..K)
-#' @param gamma_bounds c(\u2212\u221e, \u03b3_1,...,\u03b3_{K-1}, \u221e)
-#' @param p_i          Cell probability P(Y=k|Z=z_i) at \u03c1 (pre-computed)
-#' @return Scalar \u2202\u2113_i/\u2202\u03c1
+#' @return list(IF = n-vector; se = SE of rho), weighted when w varies
 #' @noRd
-.ps_score_i <- function(rho, z_i, k, gamma_bounds, p_i) {
-    sr  <- sqrt(1 - rho^2)
-    eps <- .Machine$double.eps
+.ps_influence <- function(rho, z, y_int, gamma_bounds, w) {
+    none <- list(IF = NULL, se = NA_real_)
+    if (is.na(rho) || abs(rho) > 0.999) return(none)     # at the edge: see the warning
+    used <- sort(unique(y_int));  K <- length(used)
+    if (K < 2L) return(none)
+    n  <- length(z)
+    y  <- match(y_int, used)
+    Fg <- vapply(seq_len(K - 1L), function(j) sum(w * (y <= j)) / sum(w), 0)
+    V  <- .ps_influence_all(rho, z, gamma_bounds[-1L][used[-K]], Fg, w)$V
+    v  <- w / mean(w) * V[cbind(seq_len(n), y)]
+    list(IF = v, se = sqrt(sum(v^2)) / n)
+}
 
-    .phi_da <- function(gamma_j) {
-        if (is.infinite(gamma_j)) return(0)
-        a    <- (gamma_j - rho * z_i) / sr
-        phi  <- dnorm(a)
-        da   <- -z_i / sr + rho * a / sr^2   # = (-z_i/sr + \u03c1(\u03b3_j-\u03c1z_i)/sr\u00b3) simplified
-        phi * da
-    }
-
-    (.phi_da(gamma_bounds[k + 1L]) - .phi_da(gamma_bounds[k])) /
-        max(p_i, eps)
+#' Influence at every category of y, for each z: n x K matrices V and P = P(y | z)
+#' @noRd
+.ps_influence_all <- function(rho, z, g, Fg, w = rep(1, length(z))) {
+    n  <- length(z);  K <- length(g) + 1L;  sr <- sqrt(1 - rho^2)
+    A  <- outer(-rho * z, g, `+`) / sr                        # n x (K-1)
+    d1 <- function(M) cbind(M, 0) - cbind(0, M)               # difference by category
+    P  <- pmax(cbind(pnorm(A), 1) - cbind(0, pnorm(A)), .Machine$double.eps)
+    ph <- dnorm(A)
+    Dz <- d1(ph * (-rho / sr))
+    S  <- c(list(d1(ph * (rho * A / sr^2 - z / sr))),         # rho
+            lapply(seq_len(K - 1L), function(j) {
+                M <- matrix(0, n, K - 1L);  M[, j] <- ph[, j] / sr;  d1(M) }),
+            list(-Dz, -z * Dz))                               # mean and SD of x
+    S  <- lapply(S, `/`, P)
+    I1 <- vapply(S, function(M) sum(w * P * S[[1L]] * M) / sum(w), 0)
+    below <- outer(seq_len(K - 1L), seq_len(K), `>=`) - Fg    # (K-1) x K
+    th <- colSums(I1[1L + seq_len(K - 1L)] / dnorm(g) * below)
+    V  <- (S[[1L]] - matrix(th, n, K, byrow = TRUE) -
+           I1[K + 1L] * z - I1[K + 2L] * (z^2 - 1) / 2) / I1[1L]
+    list(V = V, P = P)
 }
 
 
@@ -259,15 +253,14 @@
 #' Step 1: estimate thresholds \u03b3 from marginal ordinal proportions.
 #' Step 2: optimize \u03c1 in [-1+\u03b5, 1\u2212\u03b5) via optimize() on \u2113(\u03c1; \u03b3 fixed, z, y).
 #'
-#' The profile Hessian SE treats thresholds as fixed at their Step-1 MLEs.
-#' This matches the SE reported by polycor::polyserial() and psych::polyserial().
+#' The SE comes from .ps_influence().
 #'
 #' @param z     Standardised continuous variable (length n)
 #' @param y_int Integer ordinal codes 1..K
 #' @param K     Number of ordinal categories
 #' @param w     Weight vector (use rep(1,n) for unweighted)
 #' @param tol   optimize() tolerance
-#' @return Named list: rho, gamma, gamma_bounds, loglik, se_rho, optim_diag
+#' @return Named list: rho, gamma, gamma_bounds, loglik, optim_diag
 #' @noRd
 .ps_twostep <- function(z, y_int, K, w, tol=1e-10) {
     thr    <- .ps_thresholds(y_int, K, w)
@@ -289,78 +282,13 @@
     })
 
     ll_hat  <- tryCatch(ll_fn(rho_hat), error=function(e) NA_real_)
-    se_rho  <- .poly_se_hessian(ll_fn, rho_hat)
     diag    <- if (abs(rho_hat) > 0.999) "boundary" else "interior"
 
     list(rho          = rho_hat,
          gamma        = thr$gamma,
          gamma_bounds = gb,
          loglik       = ll_hat,
-         se_rho       = se_rho,
          optim_diag   = diag)
-}
-
-
-## == #6  Hessian SE ============================================================
-
-# Reuses .poly_se_hessian() from corrInfer_polychoric.R.
-# Called internally via .ps_twostep().
-# No new code required here.
-
-
-## == #7  Delta-method dphi ====================================================
-
-#' Per-observation influence scores for polyserial r (h\u2081-type linearisation)
-#'
-#' Computes h1_i = n \u00b7 w_i \u00b7 (\u2202\u2113_i/\u2202\u03c1) / |d\u00b2\u2113/d\u03c1\u00b2| for each observation i.
-#'
-#' Scale derivation:
-#'   IF_i  = score_i / |d2ll|          \u2190 raw influence (O(1/n))
-#'   h1_i  = n \u00b7 w_i \u00b7 IF_i            \u2190 scaled so sqrt(\u03a3 h1_i\u00b2)/n = SE
-#'
-#' Verification (w_i=1, unweighted):
-#'   sqrt(\u03a3 h1_i\u00b2)/n = sqrt(n\u00b2 \u03a3 score_i\u00b2/|d2ll|\u00b2)/n
-#'                   = sqrt(\u03a3 score_i\u00b2)/|d2ll|
-#'                   \u2248 sqrt(n\u00b7I\u2081) / (n\u00b7I\u2081) = 1/sqrt(n\u00b7I\u2081) = SE_hessian (check)
-#'   (uses Bartlett identity |d2ll| \u2248 \u03a3 score_i\u00b2 \u2248 n\u00b7I\u2081(\u03c1) at the MLE)
-#'
-#' Stored in .h1_A, not .dphi, for two reasons:
-#'   (a) .paired_delta() requires .pi_vec (polychoric-specific); polyserial
-#'       has no cell probability vector.
-#'   (b) .paired_polyserial() (#11) uses .h1_A directly, matching the
-#'       \u03c4_c influence-score paired pattern from session 2.8.
-#'
-#' @param rho_hat      ML estimate \u03c1
-#' @param z            Standardised continuous variable (length n)
-#' @param y_int        Integer ordinal codes (length n)
-#' @param gamma_bounds Threshold bounds c(\u2212\u221e, \u03b3_1,..., \u221e)
-#' @param w            Weight vector (length n; use rep(1,n) for unweighted)
-#' @param ll_fn        1D log-likelihood function \u03c1 \u2192 \u2113(\u03c1)
-#' @return n-vector h1_i = n\u00b7w_i\u00b7score_i/|d2ll|; NULL if degenerate
-#' @noRd
-.ps_h1_vec <- function(rho_hat, z, y_int, gamma_bounds, w, ll_fn) {
-    if (is.na(rho_hat) || abs(rho_hat) >= 1 - 1e-8) return(NULL)
-
-    d2ll <- .poly_d2ll(ll_fn, rho_hat)
-    if (is.na(d2ll) || d2ll >= -.Machine$double.eps) return(NULL)
-
-    n   <- length(z)
-    sr  <- sqrt(1 - rho_hat^2)
-    eps <- .Machine$double.eps
-
-    h1 <- numeric(n)
-    for (i in seq_len(n)) {
-        k    <- y_int[i]
-        hi_g <- gamma_bounds[k + 1L];  lo_g <- gamma_bounds[k]
-        Phi_hi <- if (is.infinite(hi_g) && hi_g > 0) 1
-                  else pnorm((hi_g - rho_hat * z[i]) / sr)
-        Phi_lo <- if (is.infinite(lo_g) && lo_g < 0) 0
-                  else pnorm((lo_g - rho_hat * z[i]) / sr)
-        p_i  <- max(Phi_hi - Phi_lo, eps)
-        sc_i <- .ps_score_i(rho_hat, z[i], k, gamma_bounds, p_i)
-        h1[i] <- n * w[i] * sc_i / (-d2ll)   # scaled: sqrt(\u03a3 h1\u00b2)/n = SE
-    }
-    h1
 }
 
 
@@ -380,13 +308,11 @@
 #' and is a future extension.
 #'
 #' # SE and CI
-#' Profile Hessian SE (central finite difference of the profile LL at \u03c1 with
-#' \u03b3 fixed). Fisher z CI (atanh transformation, same as polychoric).
+#' The SE allows for the thresholds and the mean and SD of x being estimated.
+#' Fisher z interval.
 #'
 #' # compare() support
-#' Stores `.dphi` (n-vector of per-observation influence scores) and `.z_std`
-#' (standardised X values). `.dphi` feeds `.paired_delta()` in compare.R for
-#' paired designs; no new compare code required.
+#' Stores one influence value per subject in `.h1_A`, with SE = sqrt(sum(h1^2)) / n.
 #'
 #' # Weighted polyserial
 #' Pass w= (IPW or survey weights). Weights enter the LL via \u03a3_i w_i logp_i
@@ -402,7 +328,6 @@
 #'   .sd_x          SD of X
 #'   .z_std         standardised X vector (for paired compare)
 #'   .y_int         integer ordinal codes (for paired compare)
-#'   .dphi          n-vector \u2202\u03c1/\u2202z_i (for .paired_delta)
 #'   .optim_diag    "interior" or "boundary"
 #'
 #' @param x      Continuous numeric vector, or column name when data= is given
@@ -443,7 +368,9 @@ corr_polyserial <- function(x,
     # [0.31.27] OPEN-11 group A: no method argument existed.
     if (identical(method, "auto")) method <- "two-step"
 
-    se      <- ml$se_rho
+    # [0.32.20] B-159: allows for the thresholds and the mean and SD of x
+    infl    <- .ps_influence(rho_hat, z, y_int, gb, w_norm)
+    se      <- infl$se
     boot_ci <- NULL;  n_boot_valid <- NA_integer_
     if (method %in% c("bootstrap","jackknife")) {
         rs <- .bootstrap_generic(
@@ -459,6 +386,9 @@ corr_polyserial <- function(x,
                 boot_ci <- c(rs$ci_lower, rs$ci_upper)
         }
     }
+    if (is.na(se) && isTRUE(abs(rho_hat) > 0.999))
+        warning("corr_polyserial(): the estimate is at its limit, +-1, so there is no SE or ",
+                "interval. Some cells of the table are probably empty.", call. = FALSE)
     z_se    <- if (!is.na(se) && !is.na(rho_hat) && abs(rho_hat) < 1)
                    se / (1 - rho_hat^2) else NA_real_
 
@@ -488,16 +418,6 @@ corr_polyserial <- function(x,
         }
     }
 
-    # -- Influence scores (for compare() paired) -------------------------------
-    # Stored in .h1_A (n-vector): h1_i = n\u00b7w_i\u00b7score_i/|d2ll|
-    # SE = sqrt(\u03a3 h1_i\u00b2) / n  matches Hessian SE (see .ps_h1_vec docs).
-    # .paired_polyserial() in #11 uses .h1_A directly.
-    ll_fn  <- function(rho) .ps_loglik(rho, z, y_int, gb, w_norm)
-    h1_vec <- if (!is.na(rho_hat))
-                  tryCatch(.ps_h1_vec(rho_hat, z, y_int, gb, w_norm, ll_fn),
-                           error=function(e) NULL)
-              else NULL
-
     # -- Assemble corr_fit -----------------------------------------------------
     if (!is.null(boot_ci)) { ci_lower <- boot_ci[1];  ci_upper <- boot_ci[2] }
 
@@ -517,7 +437,8 @@ corr_polyserial <- function(x,
         .p_value   = p_value,
         .ci_lower  = ci_lower,
         .ci_upper  = ci_upper,
-        .h1_A      = h1_vec,   # n-vec: n\u00b7w_i\u00b7score_i/|d2ll|; SE=sqrt(\u03a3h1\u00b2)/n
+        .h1_A      = infl$IF,   # SE = sqrt(sum(h1^2)) / n
+        .if_obs    = infl$IF,
         .h1_B      = NULL,
         .h1_C      = NULL,
         .pi_vec    = NULL,     # no cell probability vector (continuous x)
@@ -540,7 +461,7 @@ corr_polyserial <- function(x,
     fit$.weighted     <- inp$weighted
     .post_process_fit(fit,
                            test_assumptions_arg = test_assumptions,
-                           raw_data   = list(y = y_cont),
+                           raw_data   = list(y = z),
                            alpha_asm  = alpha_assumptions)
 }
 
@@ -797,6 +718,79 @@ tidy.corr_fit <- function(x, ...) {
 .register_paired_hawkins("polyserial", ".paired_polyserial")
 .register_paired_hawkins("polychoric", ".paired_delta")
 
+
+
+## == #11b  power() and size() for polychoric and polyserial ===================
+
+#' Fisher z SE times sqrt(n), at a stated rho and the fit's thresholds
+#' @noRd
+.poly_plan_sd <- function(x, rho) {
+    V <- if (identical(x$.measure, "polychoric")) {
+        ab <- c(-Inf, x$.thresholds_x, Inf);  bb <- c(-Inf, x$.thresholds_y, Inf)
+        .poly_influence(.poly_cell_probs(.poly_F_matrix(ab, bb, rho)), ab, bb, rho,
+                        ml = identical(x$.method, "full-ML"))$se^2   # the table sums to 1
+    } else {
+        z <- qnorm((seq_len(400L) - 0.5) / 400);  z <- z / sqrt(mean(z^2))
+        a <- .ps_influence_all(rho, z, x$.thresholds, pnorm(x$.thresholds))
+        sum(a$P * a$V^2) / 400
+    }
+    sqrt(V) / (1 - rho^2)
+}
+
+#' [0.32.20] B-170. Both used the Pearson formula, 1 / sqrt(n - 3), which promises
+#' too much power: the cut into categories loses information.
+#' @noRd
+.poly_plan <- function(x, n, power, r0, r1, alpha, scale, ha) {
+    fn    <- if (is.null(power)) "power" else "size"
+    r1    <- r1 %||% x$.estimate
+    alpha <- alpha %||% x$.alpha %||% 0.05
+    if (!isTRUE(abs(r0) < 1 && abs(r1) < 0.999))
+        stop(fn, "(): r0 and r1 must lie between -1 and 1.", call. = FALSE)
+    sd <- .poly_plan_sd(x, r1);  za <- qnorm(1 - alpha / if (ha == "two-sided") 2 else 1)
+    f  <- function(n) {
+        d <- (atanh(r1) - atanh(r0)) * sqrt(n) / sd
+        switch(ha, "two-sided" = pnorm(d - za) + pnorm(-d - za),
+               "greater" = pnorm(d - za), "less" = pnorm(-d - za))
+    }
+    out <- list(r0 = r0, r1 = r1, alpha = alpha, scale = scale, ha = ha,
+                measure = x$.measure, estimand = x$.estimand,
+                variance_src = "influence, thresholds estimated", margins_src = "from fit")
+    if (is.null(power)) {
+        n <- n %||% x$.n
+        return(structure(c(list(power = f(n), n = n), out), class = "corr_power"))
+    }
+    if (r1 == r0 || (ha == "greater" && r1 < r0) || (ha == "less" && r1 > r0))
+        stop("size(): r1 must differ from r0, in the direction of ha.", call. = FALSE)
+    hi <- 8;  while (f(hi) < power && hi < 1e9) hi <- hi * 2
+    lo <- if (hi == 8) 3 else hi / 2
+    while (hi - lo > 1) { m <- (lo + hi) %/% 2; if (f(m) >= power) hi <- m else lo <- m }
+    structure(c(list(n = hi, power = power, power_target = power,
+                     power_achieved = f(hi)), out), class = "corr_size")
+}
+
+{
+    .power_corr_fit_pre_ps <- power.corr_fit
+    .size_corr_fit_pre_ps  <- size.corr_fit
+
+    #' @noRd
+    power.corr_fit <- function(x, n = NULL, r0 = 0, r1 = NULL, alpha = NULL,
+                                scale = NULL, ha = c("two-sided","greater","less"), ...) {
+        ha <- match.arg(ha)
+        if (isTRUE(x$.measure %in% c("polychoric", "polyserial")))
+            return(.poly_plan(x, n, NULL, r0, r1, alpha, scale, ha))
+        .power_corr_fit_pre_ps(x = x, n = n, r0 = r0, r1 = r1, alpha = alpha,
+                               scale = scale, ha = ha, ...)
+    }
+    #' @noRd
+    size.corr_fit <- function(x, power = 0.80, r0 = 0, r1 = NULL, alpha = NULL,
+                               scale = NULL, ha = c("two-sided","greater","less"), ...) {
+        ha <- match.arg(ha)
+        if (isTRUE(x$.measure %in% c("polychoric", "polyserial")))
+            return(.poly_plan(x, NULL, power, r0, r1, alpha, scale, ha))
+        .size_corr_fit_pre_ps(x = x, power = power, r0 = r0, r1 = r1, alpha = alpha,
+                              scale = scale, ha = ha, ...)
+    }
+}
 
 
 ## == #12  corr() dispatcher ====================================================

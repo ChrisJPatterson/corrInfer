@@ -357,7 +357,8 @@ breakdown.corr_fit <- function(x,
              call. = FALSE)
 
     alpha_use  <- alpha  %||% fitted$.alpha  %||% 0.05
-    method_use <- method %||% fitted$.method %||% "delta_quad"
+    method_use <- method %||% (if (isTRUE(fitted$.auto)) "auto") %||% fitted$.method %||%
+        "delta_quad"
     msr        <- fitted$.measure
 
     # Normalize along argument
@@ -678,10 +679,9 @@ breakdown.corr_fit <- function(x,
 #' For ordered X with K distinct categories, produces K-1 Spearman \u03c1 estimates
 #' from cumulative binary splits: \{x \u2264 cut_k\} vs \{x > cut_k\}.
 #' At each split the binary X is correlated with the full ordinal Y.
-#' For binary X, Spearman \u03c1 equals the rank-biserial correlation.
 #'
-#' CI method: Bonett\u2013Wright ("BW") correction is the default for Spearman.
-#' If the parent fit used "Hawkins", stratum fits also use "Hawkins" so h\u2081
+#' CI method: a parent fitted with the default lets each split choose its own.
+#' If the parent fit asked for "Hawkins", stratum fits also use "Hawkins" so h\u2081
 #' projections are stored per stratum.
 #'
 #' @param fit      corr_fit with .xv/.yv stored (corr_spearman, session 3.1+)
@@ -704,6 +704,7 @@ breakdown.corr_fit <- function(x,
 
     # Map parent method \u2192 stratum method
     eff_method <- switch(method,
+        auto      = "auto",      # [0.32.19] each split chooses from its own data
         Hawkins   = "Hawkins",
         BW        = "BW",
         Fieller   = "BW",
@@ -749,7 +750,7 @@ breakdown.corr_fit <- function(x,
             ci_upper = if (!is.null(r)) r$.ci_upper  else NA_real_,
             n        = n,
             n_eff    = as.numeric(n),
-            method   = eff_method,
+            method   = if (!is.null(r)) r$.method else eff_method,
             estimand = "rho_threshold",
             stringsAsFactors = FALSE
         )
@@ -1588,7 +1589,7 @@ corr_homogeneity <- function(profile,
             switch(msr,
                 pearson  = corr_pearson(x=xsub, y=ysub, alpha=alpha),
                 spearman = corr_spearman(x=xsub, y=ysub,
-                               method = if (method %in% c("BW","Fieller","Fisher","Hawkins","bootstrap")) method else "BW",
+                               method = if (method %in% c("auto","BW","Fieller","Hawkins","bootstrap")) method else "BW",
                                alpha  = alpha),
                 tau_b    = corr_tau_b(x=xsub, y=ysub,
                                method = if (method %in% c("Hawkins","delta","delta_quad","bootstrap")) method else "delta_quad",
@@ -1704,7 +1705,7 @@ corr_homogeneity <- function(profile,
             switch(msr,
                 pearson  = corr_pearson(x=xsub, y=ysub, alpha=alpha),
                 spearman = corr_spearman(x=xsub, y=ysub,
-                               method = if (method %in% c("BW","Fieller","Fisher","Hawkins","bootstrap")) method else "BW",
+                               method = if (method %in% c("auto","BW","Fieller","Hawkins","bootstrap")) method else "BW",
                                alpha  = alpha),
                 tau_b    = corr_tau_b(x=xsub, y=ysub,
                                method = if (method %in% c("Hawkins","delta","delta_quad","bootstrap")) method else "delta_quad",
@@ -1836,7 +1837,7 @@ corr_homogeneity <- function(profile,
                 r <- tryCatch({
                     switch(msr,
                         spearman = corr_spearman(x=xsub, y=ysub,
-                                       method = if (method %in% c("BW","Fieller","Fisher","Hawkins","bootstrap")) method else "BW",
+                                       method = if (method %in% c("auto","BW","Fieller","Hawkins","bootstrap")) method else "BW",
                                        alpha  = alpha),
                         tau_b    = corr_tau_b(x=xsub, y=ysub,
                                        method = if (method %in% c("Hawkins","delta","delta_quad","bootstrap")) method else "delta_quad",
