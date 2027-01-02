@@ -24,53 +24,60 @@
 
 ## ══ §1  vcov_profile() ═══════════════════════════════════════════════════════
 
-#' Variance-covariance matrix for a list of paired corr_fit objects
+#' Covariance matrix of several estimates made on the same subjects
 #'
-#' Uses the Hawkins h1 influence scores to compute the full K×K covariance
-#' matrix across K classifiers measured on the same subjects.
-#' Requires that all fits have stored .h1_A influence scores.
+#' [0.32.21] B-127. The diagonal holds each fit's own squared standard error. Each
+#' off-diagonal entry is the correlation that \code{compare(design = "paired")} uses
+#' for that pair, times the two standard errors. So it works for every measure that
+#' \code{compare()} can pair, and fits of different measures are refused, as there.
 #'
-#' @param fit_list  Named list of corr_fit objects (same subjects, same n)
-#' @return K×K numeric matrix; rownames and colnames = names(fit_list).
-#'         Returns NULL with a warning if influence scores are unavailable.
+#' Until 0.32.20 a second function of the same name replaced this one, and the
+#' exported \code{vcov_profile()} returned \code{NA}.
+#'
+#' @param fit_list  List of \code{corr_fit} objects of one measure, same subjects
+#' @return K\u00d7K matrix on the scale of the estimates, named after
+#'   \code{fit_list}. A pair whose fits hold no subject-level values gets \code{NA},
+#'   with a warning.
 #' @export
 vcov_profile <- function(fit_list) {
+    if (inherits(fit_list, "corr_fit") || !is.list(fit_list) || length(fit_list) < 1L ||
+        !all(vapply(fit_list, inherits, logical(1L), "corr_fit")))
+        stop("vcov_profile(): supply a list of corr_fit objects.", call. = FALSE)
     K  <- length(fit_list)
-    nm <- names(fit_list) %||% paste0("clf", seq_len(K))
+    nm <- names(fit_list) %||% paste0("fit", seq_len(K))
+    se <- vapply(fit_list, .z_se_to_raw, numeric(1L))
+    R  <- diag(1, K)
+    for (p in if (K > 1L) utils::combn(K, 2L, simplify = FALSE))
+        R[p[1], p[2]] <- R[p[2], p[1]] <-
+            .paired_corr(fit_list[[p[1]]], fit_list[[p[2]]])
+    if (anyNA(R))
+        warning("vcov_profile(): some fits hold no subject-level values, so their ",
+                "covariances are NA.", call. = FALSE)
+    structure(R * tcrossprod(se), dimnames = list(nm, nm))
+}
 
-    # Check all fits have h1_A
-    has_h1 <- vapply(fit_list, function(f) {
-        h <- f$.h1_A
-        !is.null(h) && length(h) > 1L && all(is.finite(h))
-    }, logical(1L))
-
-    if (!all(has_h1)) {
-        warning("vcov_profile: ", sum(!has_h1),
-                " fit(s) lack .h1_A influence scores. ",
-                "Returning NULL.", call. = FALSE)
-        return(NULL)
+#' Correlation of two paired estimates, as compare() sees it
+#'
+#' Some measures report it. For the rest it follows from the SE of the difference.
+#' @return A number in [-1, 1], or NA when the subjects cannot be matched
+#' @noRd
+.paired_corr <- function(fit1, fit2) {
+    unmatched <- FALSE
+    d <- withCallingHandlers(
+        compare(fit1, fit2, design = "paired"),
+        message = function(m) {
+            if (grepl("no subject-level values", conditionMessage(m), fixed = TRUE)) {
+                unmatched <<- TRUE
+                invokeRestart("muffleMessage")
+            }
+        })
+    if (unmatched) return(NA_real_)
+    r <- d$.corr12 %||% NA_real_
+    if (is.na(r)) {
+        s <- c(.z_se_to_raw(fit1), .z_se_to_raw(fit2))
+        r <- (sum(s^2) - d$.se^2) / (2 * prod(s))
     }
-
-    # Check n consistency
-    ns <- vapply(fit_list, function(f) f$.n_eff %||% f$.n %||% NA_real_,
-                 numeric(1L))
-    if (any(is.na(ns)) || diff(range(ns)) > 1L) {
-        warning("vcov_profile: fits have inconsistent n (",
-                paste(round(ns), collapse=", "), "). ",
-                "Proceeding with first n.", call. = FALSE)
-    }
-    n <- ns[1L]
-
-    # Assemble H matrix: n × K influence scores
-    H <- matrix(NA_real_, nrow = n, ncol = K,
-                dimnames = list(NULL, nm))
-    for (k in seq_len(K))
-        H[, k] <- fit_list[[k]]$.h1_A
-
-    # Covariance: Cov(phi_i, phi_j) = (4/n) * cov(H[,i], H[,j]) * (n-1)/n
-    # Using the unbiased sample covariance scaled to the population form
-    VC <- (4 / n) * cov(H) * (n - 1L) / n
-    VC
+    max(-1, min(1, r))
 }
 
 

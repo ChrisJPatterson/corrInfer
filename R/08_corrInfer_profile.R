@@ -257,38 +257,45 @@ tidy.corr_profile <- function(x, ...) {
 
 ## == #5  vcov.corr_profile() ===================================================
 
-#' K\u00d7K covariance matrix for a corr_profile
+#' Covariance matrix of the estimates in a profile
 #'
-#' Delegates to \code{vcov_profile()} using the stored parent fit.
-#' Returns the K\u00d7K covariance of the per-stratum estimates.
+#' [0.32.21] B-127. The strata of an MCC one-vs-all or threshold profile share every
+#' subject, so their estimates are correlated. The correlations come from each
+#' subject's influence on each estimate, and the diagonal is the squared \code{se} shown in the
+#' profile. Quantile bins share no subjects, so their covariances are 0.
 #'
 #' @param object A \code{corr_profile} object
 #' @param ...    Unused
-#' @return K\u00d7K symmetric PSD covariance matrix, or NULL
-
-## -- vcov_profile() \u2014 stub pending Session 3.x --------------------------------
-
-#' @noRd
-vcov_profile <- function(fit) {
-    # Computes the K\u00d7K covariance matrix of class-specific MCC estimates
-    # from a single corr_fit via the stored Hawkins h1 projections.
-    # Full implementation planned for Session 3.x (homogeneity testing).
-    warning("vcov_profile() is not yet fully implemented. ",
-            "Returning NA matrix.", call. = FALSE)
-    K <- fit$.n_class %||% NA_integer_
-    if (is.na(K)) return(NA_real_)
-    matrix(NA_real_, K, K)
-}
-
+#' @return Symmetric matrix with one row per stratum. Off-diagonal entries are
+#'   \code{NA}, with a warning, for the other profile types, for an MCC fitted with
+#'   weights, and for an MCC fitted from a confusion matrix.
 #' @export
 vcov.corr_profile <- function(object, ...) {
+    K      <- nrow(object)
+    type   <- attr(object, "type")
     parent <- attr(object, "parent_fit")
-    if (is.null(parent)) {
-        warning("vcov.corr_profile: parent_fit not stored; cannot compute covariance.",
-                call. = FALSE)
-        return(NULL)
+    tv     <- parent$.truth_vec;  pv <- parent$.pred_vec
+    R      <- diag(1, K)
+    if (identical(type, "quantile")) {
+        # separate subjects: nothing to add
+    } else if (identical(attr(object, "measure"), "mcc") && !is.null(tv) &&
+               !is.null(pv) && type %in% c("one_vs_all", "threshold") &&
+               isTRUE(all.equal(parent$.n_eff %||% parent$.n, parent$.n))) {
+        code <- if (type == "one_vs_all") function(v, k) v == k else function(v, k) v <= k
+        # A 2x2 MCC is the Pearson correlation of the two indicators, so each
+        # subject's influence on it is zx*zy - r*(zx^2 + zy^2)/2.
+        H <- vapply(seq_len(K), function(k) {
+            x <- as.numeric(code(tv, k));  x <- x - mean(x);  x <- x / sqrt(mean(x^2))
+            y <- as.numeric(code(pv, k));  y <- y - mean(y);  y <- y / sqrt(mean(y^2))
+            x * y - mean(x * y) * (x^2 + y^2) / 2
+        }, numeric(length(tv)))
+        R <- stats::cor(H)
+    } else {
+        R[row(R) != col(R)] <- NA_real_
+        warning("vcov(): covariances between strata are not available for this ",
+                "profile; only the variances are given.", call. = FALSE)
     }
-    vcov_profile(parent)
+    structure(R * tcrossprod(object$se), dimnames = list(object$label, object$label))
 }
 
 

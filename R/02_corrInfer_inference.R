@@ -318,9 +318,23 @@ ci.corr_fit <- function(x, level = 0.95,
 
 #' Hypothesis test for a fitted correlation object
 #'
-#' Wald test against a specified null value. Uses the Fisher z scale when
-#' \code{.z_se} is available (preferred; better size control near \u00b11), falling
-#' back to the original scale when only \code{.se} is stored.
+#' By default a test against 0 gives the p-value printed with the fit (0.5 for AUC,
+#' Harrell's C and Uno's C).
+#'
+#' Against any other value, tau_b, tau_c, Somers' d, Spearman's rho, MCC and kappa are
+#' tested twice, and the larger p-value is reported, so the test rejects only if both
+#' do. One test uses the standard error at the estimate. The other uses the standard
+#' error the measure would have if the tested value were true, with a t cutoff on
+#' n - 2 degrees of freedom. The first rejects too often in small samples with a strong
+#' association, the second when the tested value is near the lowest or highest value
+#' the category shares allow. \code{scale} says which one is reported.
+#' \code{null_test = "Wald"} or \code{"score"} gives one alone; \code{"Wald"} is what
+#' every version up to 0.32.21 did, and is still the default for gamma. Fits with
+#' weights, bootstrap fits, and estimands of MCC other than \code{"miM_star"} always
+#' use it.
+#'
+#' The other measures use the standard error at the estimate, on the Fisher z or logit
+#' scale.
 #'
 #' For \code{method = "bootstrap"} fits: \code{.se} (SD of bootstrap
 #' distribution) is stored and used as the SE for the Wald statistic. This is
@@ -330,6 +344,9 @@ ci.corr_fit <- function(x, level = 0.95,
 #' @param null Null hypothesis value (default 0)
 #' @param ha   Alternative hypothesis: \code{"two-sided"}, \code{"greater"},
 #'             \code{"less"}
+#' @param null_test Against a non-zero value: \code{"both"} (default),
+#'             \code{"score"} or \code{"Wald"}. Against tau_b = 0: \code{"zero"}, \code{"Hawkins"} or
+#'             \code{"independence"}.
 #' @param ...  Further arguments (unused; for S3 dispatch compatibility)
 #' @return A \code{corr_test} object
 #' @export
@@ -398,8 +415,21 @@ test.corr_fit <- function(x, null = 0,
             n = x$.n, n_eff = x$.n_eff, df = if (is.finite(df)) df else NULL
         ), class = "corr_test"))
     }
-    if (!is.null(null_test) && !identical(x$.measure, "tau_b"))
-        warning("null_test = applies to tau_b only; ignored.", call. = FALSE)
+    # [0.32.22] B-98. Against a non-zero value: "both" (default), "score" or "Wald".
+    nonzero <- isTRUE(x$.measure %in% .NULL_SE_MEASURES) && isTRUE(abs(null) < 1) &&
+        !isTRUE(all.equal(null, 0))
+    if (nonzero) {
+        usual <- if (identical(x$.measure, "gk_gamma")) "Wald" else "both"
+        ask <- match.arg(null_test %||% usual,
+                         c("both", "score", "Wald", "zero", "Hawkins", "independence"))
+        if (ask %in% c("zero", "Hawkins", "independence")) {
+            warning("null_test = \"", ask, "\" tests tau_b = 0; ignored here.",
+                    call. = FALSE)
+            ask <- usual
+        }
+    } else if (!is.null(null_test) && !identical(x$.measure, "tau_b")) {
+        warning("null_test = has no effect on this test; ignored.", call. = FALSE)
+    }
     if (is.na(x$.estimate %||% NA_real_))
         stop("test(): estimate is NA.", call. = FALSE)
 
@@ -504,9 +534,14 @@ test.corr_fit <- function(x, null = 0,
             ), class = "corr_test"))
     }
 
+    st <- if (nonzero && ask != "Wald") .test_at_null(x, null, ha)
+
     has_z  <- !is.na(x$.z_se) && x$.z_se > 0
     has_se <- !is.na(x$.se)   && x$.se   > 0
     is_boot <- isTRUE(x$.method == "bootstrap")
+    if (!is.null(st) && (ask == "score" || !(has_z || has_se) ||
+                         abs(x$.estimate) >= 1 - .Machine$double.eps^0.5))
+        return(st)                          # asked for, or a perfect sample: no Wald test
 
     # For [0,1]-bounded measures, .z_se is logit SE \u2014 do NOT use atanh.
     # Use original-scale Wald statistic instead.
@@ -540,13 +575,17 @@ test.corr_fit <- function(x, null = 0,
         "greater"   = pt(z_stat, df, lower.tail = FALSE),
         "less"      = pt(z_stat, df, lower.tail = TRUE))
 
-    structure(list(
+    wald <- structure(list(
         estimate  = x$.estimate, null = null, statistic = z_stat,
         se        = se_used, scale = scale, p_value = p, ha = ha,
         measure   = x$.measure, estimand = x$.estimand,
         method    = x$.method, n = x$.n, n_eff = x$.n_eff,
         df        = if (is.finite(df)) df else NULL
     ), class = "corr_test")
+    if (is.null(st)) return(wald)
+    out <- if (isTRUE(st$p_value >= p)) st else wald       # rejects only if both do
+    out$null_test <- "both"
+    out
 }
 
 

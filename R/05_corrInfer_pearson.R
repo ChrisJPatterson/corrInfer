@@ -507,7 +507,7 @@ corr_pearson <- function(x, y=NULL, data=NULL, alpha=0.05,
     power.corr_fit <- function(x, n=NULL, r0=0, r1=NULL, alpha=NULL,
                                 scale = NULL,
                                 ha=c("two-sided","greater","less"), ...) {
-        scale     <- match.arg(scale)
+        scale     <- match.arg(scale, c("Fisher","simple"))
         ha        <- match.arg(ha)
         alpha_use <- alpha %||% x$.alpha %||% 0.05
 
@@ -549,7 +549,7 @@ corr_pearson <- function(x, y=NULL, data=NULL, alpha=0.05,
     size.corr_fit <- function(x, power=0.80, r0=0, r1=NULL, alpha=NULL,
                                scale = NULL,
                                ha=c("two-sided","greater","less"), ...) {
-        scale     <- match.arg(scale)
+        scale     <- match.arg(scale, c("Fisher","simple"))
         ha        <- match.arg(ha)
         alpha_use <- alpha %||% x$.alpha %||% 0.05
 

@@ -614,7 +614,7 @@ size.corr_fit <- function(x, power = 0.80, r0 = 0, r1 = NULL, alpha = NULL,
                             method_pwr = c("auto","delta","Hawkins","bootstrap"),
                            ha    = c("two-sided","greater","less"),
                            ...) {
-    scale     <- match.arg(scale)
+    scale     <- match.arg(scale, c("Fisher","simple"))
     ha        <- match.arg(ha)
     alpha_use <- alpha %||% x$.alpha %||% 0.05
     r1_use    <- r1    %||% x$.estimate

@@ -440,6 +440,7 @@ corr_somers_d <- function(x,
     )
     fit$.margins <- .obs_margins(xv, yv)   # [0.32.2] planning input for power()/size()
     # Supplementary stored quantities
+    fit$.xv      <- xv;  fit$.yv <- yv      # [0.32.22] for test(null = )
     fit$.D_yx    <- cs$D_yx
     fit$.D_xy    <- cs$D_xy
     fit$.tau_b   <- cs$tau_b       # reference: \u03c4_b = sqrt(D_yx \u00b7 D_xy)
@@ -678,6 +679,7 @@ corr_gk_gamma <- function(x,
         .data_hash = data_hash
     )
     fit$.U_bar   <- cs$U_bar
+    fit$.xv      <- xv;  fit$.yv <- yv      # [0.32.22] for test(null = )
     fit$.tau_b   <- cs$tau_b       # \u03b3 = \u03c4_b when no ties
     fit$.D_yx    <- cs$D_yx
     fit$.D_xy    <- cs$D_xy
@@ -828,7 +830,7 @@ power.corr_fit <- function(x, n = NULL, r0 = 0, r1 = NULL, alpha = NULL,
                             scale = c("auto","atanh","none"),
                             ha    = c("two-sided", "greater", "less"),
                             ...) {
-    scale     <- match.arg(scale)
+    scale     <- match.arg(scale, c("Fisher","simple"))
     ha        <- match.arg(ha)
     alpha_use <- alpha %||% x$.alpha %||% 0.05
     r1_use    <- r1    %||% x$.estimate
@@ -951,7 +953,7 @@ power.corr_fit <- function(x, n = NULL, r0 = 0, r1 = NULL, alpha = NULL,
 size.corr_fit <- function(x, power = 0.80, r0 = 0, r1 = NULL, alpha = NULL,
                            scale = c("auto","atanh","none"),
                            ha    = c("two-sided", "greater", "less"), ...) {
-    scale     <- match.arg(scale)
+    scale     <- match.arg(scale, c("Fisher","simple"))
     ha        <- match.arg(ha)
     alpha_use <- alpha %||% x$.alpha %||% 0.05
     r1_use    <- r1    %||% x$.estimate

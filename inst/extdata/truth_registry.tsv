@@ -179,6 +179,40 @@ HOEFF-BKR-0.05	hoeffding_d	p_value	hoeff_x	0.05	5e-05	published	Blum, Kiefer & R
 HOEFF-BKR-0.01	hoeffding_d	p_value	hoeff_x	0.01	5e-05	published	Blum, Kiefer & Rosenblatt 1961, Table II	NA	NA	NA	NA	pending
 HOEFF-U-MONO	hoeffding_d	estimate	hoeff_x	1	1e-12	published	Hoeffding 1948: the unbiased D is 1/30 for a strictly increasing relation	NA	NA	NA	NA	pending
 HOEFF-TEST	hoeffding_d	p_value	hoeff_x	1	1e-09	identity	test() of D = 0 is the p-value in the fit	NA	NA	NA	NA	pending
+PUB-LINDEBERG-P	tau_b	estimate	lindeberg_1926	21.9	0.05	published	Lindeberg 1926: P = +21.9	NA	NA	NA	NA	pending
+PUB-LINDEBERG-EPS	tau_b	se	lindeberg_1926	7.1	0.0501	published	Lindeberg 1926 eq. (7): eps(P) = 7.1	NA	NA	NA	NA	pending
+PUB-GK1963-LAMBDA-ROW-estimate	gk_lambda	estimate	gk1963_p319	0.375	1e-04	published	Goodman & Kruskal 1963, p. 319	NA	NA	NA	NA	pending
+PUB-GK1963-LAMBDA-ROW-ci_lower	gk_lambda	ci	gk1963_p319	0.1584	1e-04	published	Goodman & Kruskal 1963, p. 319	NA	NA	NA	NA	pending
+PUB-GK1963-LAMBDA-ROW-ci_upper	gk_lambda	ci	gk1963_p319	0.5916	1e-04	published	Goodman & Kruskal 1963, p. 319	NA	NA	NA	NA	pending
+PUB-GK1963-LAMBDA-SYM-estimate	gk_lambda	estimate	gk1963_p319	0.4	1e-04	published	Goodman & Kruskal 1963, p. 319	NA	NA	NA	NA	pending
+PUB-GK1963-LAMBDA-SYM-ci_lower	gk_lambda	ci	gk1963_p319	0.1821	1e-04	published	Goodman & Kruskal 1963, p. 319	NA	NA	NA	NA	pending
+PUB-GK1963-LAMBDA-SYM-ci_upper	gk_lambda	ci	gk1963_p319	0.6179	1e-04	published	Goodman & Kruskal 1963, p. 319	NA	NA	NA	NA	pending
+PUB-GK1963-GAMMA	gk_gamma	estimate	gk1963_p319	0.6122	5e-05	published	Goodman & Kruskal 1963, p. 319	NA	NA	NA	NA	pending
+PUB-GK1963-GAMMA-SE	gk_gamma	se	gk1963_p319	0.15104	5e-05	published	Goodman & Kruskal 1963, p. 319; the paper divides by n, the package by n - 1	NA	NA	NA	NA	pending
+LOGIT-DIFF-CI-auto	auc_delong	ci	auc_pair	0	1e-09	identity	Zou 2007 interval from the two logit intervals; it must hold the difference	NA	NA	NA	NA	pending
+LOGIT-DIFF-CI-delta	auc_delong	ci	auc_pair	0	1e-09	identity	Zou 2007 interval from the two logit intervals; it must hold the difference	NA	NA	NA	NA	pending
+LOGIT-DIFF-REFUSED	pearson	ci	xy_se	1	1e-12	identity	a measure that can be negative has no logit	NA	NA	NA	NA	pending
+SPEARMAN-SIZE-auto	spearman	size	ps_xy	1	1e-12	identity	power at n reaches 80%, power at n - 1 does not	NA	NA	NA	NA	pending
+SPEARMAN-SIZE-BW	spearman	size	ps_xy	1	1e-12	identity	power at n reaches 80%, power at n - 1 does not	NA	NA	NA	NA	pending
+SPEARMAN-SIZE-BW-N	spearman	size	ps_xy	89	1e-09	independent	Bonett & Wright 2000 variance solved for n at rho = .3	NA	NA	NA	NA	pending
+SPEARMAN-POWER-SE	spearman	power	ps_xy	0	1e-09	identity	at the fit's own n and estimate, planning uses the fit's own SE	NA	NA	NA	NA	pending
+POWER-CURVE	eta	power	ps_xy	0	1e-12	identity	the curve is power() at each n, and it prints	NA	NA	NA	NA	pending
+POWER-SCALE-ARG	pearson	power	ps_xy	0	1e-12	identity	naming the default scale changes nothing; it stopped with an error until 0.32.20	NA	NA	NA	NA	pending
+VCOV-LIST	tau_b	vcov	ps_xy	0	1e-09	identity	gives back each SE, and the SE of the paired difference	NA	NA	NA	NA	pending
+VCOV-STRATA	mcc	vcov	mcc_strata	0	0.01	independent	largest gap between the one-vs-all correlations and their jackknife values	NA	NA	NA	NA	pending
+NULL-SE-AT-EST-tau_b	tau_b	se	nt_tab	0	1e-07	identity	testing the estimate itself gives the fit's own SE	NA	NA	NA	NA	pending
+NULL-SE-AT-EST-somers_d	somers_d	se	nt_tab	0	1e-07	identity	testing the estimate itself gives the fit's own SE	NA	NA	NA	NA	pending
+NULL-SE-AT-EST-gk_gamma	gk_gamma	se	nt_tab	0	1e-07	identity	testing the estimate itself gives the fit's own SE	NA	NA	NA	NA	pending
+NULL-SE-AT-EST-spearman	spearman	se	nt_tab	0	1e-07	identity	testing the estimate itself gives the fit's own SE	NA	NA	NA	NA	pending
+NULL-SE-REFIT-mcc-0.3	mcc	se	nt_tab	0.0686949775154839	2e-05	independent	SE of a fit to the table reweighted until the measure has the tested value	NA	NA	NA	NA	pending
+NULL-SE-REFIT-mcc-0.7	mcc	se	nt_tab	0.0547848980301891	2e-05	independent	SE of a fit to the table reweighted until the measure has the tested value	NA	NA	NA	NA	pending
+NULL-SE-REFIT-kappa-0.3	kappa	se	nt_tab	0.0685844145156371	2e-05	independent	SE of a fit to the table reweighted until the measure has the tested value	NA	NA	NA	NA	pending
+NULL-SE-REFIT-kappa-0.7	kappa	se	nt_tab	0.0548695607902168	2e-05	independent	SE of a fit to the table reweighted until the measure has the tested value	NA	NA	NA	NA	pending
+NULL-TEST-WALD	tau_b	p_value	nt_tab	0	1e-12	identity	null_test = 'Wald' is the Fisher z test used until 0.32.21	NA	NA	NA	NA	pending
+NULL-TEST-BOTH	spearman	p_value	nt_tab	0	1e-12	identity	the default reports the larger p-value of the two	NA	NA	NA	NA	pending
+NULL-TEST-GAMMA	gk_gamma	p_value	nt_tab	0	1e-12	identity	gamma keeps the Wald test by default	NA	NA	NA	NA	pending
+NULL-TEST-ZERO-SAME	<all>	p_value	nt_tab	0	1e-12	identity	the default test against 0 is still the p-value in the fit	NA	NA	NA	NA	pending
+NULL-TEST-PERFECT	tau_b	p_value	nt_tab	1	1e-12	identity	a perfect sample can be tested against a value below 1	NA	NA	NA	NA	pending
 SE-ID-PEARSON	pearson	se	xy_se	1	1e-08	identity	delta method: .z_se == .se * |dg/dtheta| at theta = .estimate	NA	NA	NA	NA	pending
 SE-ID-SPEARMAN	spearman	se	xy_se	1	1e-08	identity	delta method: .z_se == .se * |dg/dtheta| at theta = .estimate	NA	NA	NA	NA	pending
 SE-ID-TAU-B	tau_b	se	xy_se_ord	1	1e-08	identity	delta method: .z_se == .se * |dg/dtheta| at theta = .estimate	NA	NA	NA	NA	pending

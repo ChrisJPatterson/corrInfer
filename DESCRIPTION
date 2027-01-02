@@ -2,7 +2,7 @@ Package: corrInfer
 Type: Package
 Title: Statistical Inference for Correlation Coefficients Across
         Variable Types
-Version: 0.32.20
+Version: 0.32.22
 Date: 2027-01-01
 Authors@R: person(
     given   = "Chris",
@@ -28,6 +28,7 @@ Collate:
     '01b_corrInfer_failure.R'
     '02_corrInfer_inference.R'
     '02b_corrInfer_power.R'
+    '02c_corrInfer_null_test.R'
     '03_corrInfer_cramers_v.R'
     '03_corrInfer_gk.R'
     '03_corrInfer_kappa.R'

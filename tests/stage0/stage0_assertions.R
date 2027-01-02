@@ -1216,3 +1216,157 @@ s0_assert("HOEFF-TEST", "hoeffding_d", "p_value", "hoeff_x", 1, 1e-9, "identity"
   "test() of D = 0 is the p-value in the fit",
   quote(local({ f <- corr_hoeffding(1:300, sin(1:300), n_boot = 5L)
     as.numeric(identical(test(f)$p_value, f$.p_value)) })))
+
+
+## == [0.32.21] logit differences, Spearman planning, covariance, published examples ==
+
+# Lindeberg 1926, section 2: 23 untied pairs. He prints P = 50 tau = +21.9 and
+# eps(P) = 7.1. His eq. (7) is the finite-sample variance, so the package's SE is put
+# on that footing: (n - 2)/n * se^2 + 2(1 - tau^2)/(n(n - 1)).
+tr_fixture("lindeberg_1926", cbind(x = 1:23, y = c(3, 5, 9, 8, 4, 15, 6, 10, 17, 13, 2, 18,
+  11, 21, 7, 22, 12, 14, 1, 16, 20, 19, 23)))
+s0_assert("PUB-LINDEBERG-P", "tau_b", "estimate", "lindeberg_1926", 21.9, 0.05, "published",
+  "Lindeberg 1926: P = +21.9",
+  quote(50 * corr_tau_b(fx("lindeberg_1926")[, 1], fx("lindeberg_1926")[, 2])$.estimate))
+s0_assert("PUB-LINDEBERG-EPS", "tau_b", "se", "lindeberg_1926", 7.1, 0.0501, "published",
+  "Lindeberg 1926 eq. (7): eps(P) = 7.1",
+  quote(local({ f <- corr_tau_b(fx("lindeberg_1926")[, 1], fx("lindeberg_1926")[, 2],
+                                method = "Hawkins")
+    50 * sqrt(21 / 23 * f$.se^2 + 2 * (1 - f$.estimate^2) / (23 * 22)) })))
+
+# Goodman & Kruskal 1963, p. 319: n = 50, printed to four places.
+tr_fixture("gk1963_p319", matrix(c(8, 5, 3, 3, 0, 8, 1, 0, 0, 4, 14, 4), 3, byrow = TRUE))
+for (.q in list(c("row", "estimate", .3750), c("row", "ci_lower", .1584),
+                c("row", "ci_upper", .5916), c("sym", "estimate", .4000),
+                c("sym", "ci_lower", .1821), c("sym", "ci_upper", .6179))) s0_assert(
+  paste0("PUB-GK1963-LAMBDA-", toupper(.q[1]), "-", .q[2]), "gk_lambda",
+  if (.q[2] == "estimate") "estimate" else "ci", "gk1963_p319", as.numeric(.q[3]), 1e-4,
+  "published", "Goodman & Kruskal 1963, p. 319",
+  bquote(corr_gk_lambda(tab = fx("gk1963_p319"), direction = .(.q[1]),
+                        transform = "none")[[.(paste0(".", .q[2]))]]))
+.gk_gamma <- quote(local({ m <- fx("gk1963_p319")
+  corr_gk_gamma(rep(row(m), m), rep(col(m), m)) }))
+s0_assert("PUB-GK1963-GAMMA", "gk_gamma", "estimate", "gk1963_p319", .6122, 5e-5, "published",
+  "Goodman & Kruskal 1963, p. 319", bquote(.(.gk_gamma)$.estimate))
+s0_assert("PUB-GK1963-GAMMA-SE", "gk_gamma", "se", "gk1963_p319", .15104, 5e-5, "published",
+  "Goodman & Kruskal 1963, p. 319; the paper divides by n, the package by n - 1",
+  bquote(.(.gk_gamma)$.se * sqrt(49 / 50)))
+
+# The difference of two AUCs on the logit scale, rebuilt by hand from the two SEs.
+tr_fixture("auc_pair", list(a = list(c(1:20, 11:30) + 0, rep(0:1, each = 20)),
+                            b = list(c(1:20, 5:24) + 0, rep(0:1, each = 20))))
+.two_auc <- quote({ f <- corr_auc(fx("auc_pair")$a[[1]], fx("auc_pair")$a[[2]])
+  g <- corr_auc(fx("auc_pair")$b[[1]], fx("auc_pair")$b[[2]]) })
+for (.m in c("auto", "delta")) s0_assert(
+  paste0("LOGIT-DIFF-CI-", .m), "auc_delong", "ci", "auc_pair", 0, 1e-9, "identity",
+  "Zou 2007 interval from the two logit intervals; it must hold the difference",
+  bquote(local({ .(.two_auc)
+    d <- compare(f, g, design = "independent", transform = "logit", method = .(.m))
+    v <- c(f$.estimate, g$.estimate); s <- c(f$.se, g$.se) / (v * (1 - v))
+    lo <- plogis(qlogis(v) - qnorm(.975) * s); hi <- plogis(qlogis(v) + qnorm(.975) * s)
+    abs(d$.ci_lower - (v[1] - v[2] - sqrt((v[1] - lo[1])^2 + (hi[2] - v[2])^2))) +
+      abs(d$.ci_upper - (v[1] - v[2] + sqrt((hi[1] - v[1])^2 + (v[2] - lo[2])^2))) +
+      as.numeric(d$.ci_lower > d$.estimate || d$.ci_upper < d$.estimate) })))
+s0_assert("LOGIT-DIFF-REFUSED", "pearson", "ci", "xy_se", 1, 1e-12, "identity",
+  "a measure that can be negative has no logit",
+  quote(local({ f <- corr_pearson(1:20 + sin(1:20), 1:20)
+    as.numeric(inherits(try(compare(f, f, design = "independent", transform = "logit"),
+                            silent = TRUE), "try-error")) })))
+
+# Spearman: size() inverts power(), and both follow the fitted method.
+.sp_fit <- function(m) bquote(corr_spearman(fx("ps_xy")[, 1], fx("ps_xy")[, 2], method = .(m)))
+for (.m in c("auto", "BW")) s0_assert(
+  paste0("SPEARMAN-SIZE-", .m), "spearman", "size", "ps_xy", 1, 1e-12, "identity",
+  "power at n reaches 80%, power at n - 1 does not",
+  bquote(local({ f <- .(.sp_fit(.m)); n <- size(f, r1 = .3)$n
+    as.numeric(power(f, n = n, r1 = .3)$power >= .8 && power(f, n = n - 1, r1 = .3)$power < .8) })))
+s0_assert("SPEARMAN-SIZE-BW-N", "spearman", "size", "ps_xy",
+  ceiling(uniroot(function(n) { z <- atanh(.3) / sqrt((1 + .3^2 / 2) / (n - 3))
+    pnorm(z - qnorm(.975)) + pnorm(-z - qnorm(.975)) - .8 }, c(10, 1000), tol = 1e-9)$root),
+  1e-9, "independent", "Bonett & Wright 2000 variance solved for n at rho = .3",
+  bquote(size(.(.sp_fit("BW")), r1 = .3)$n))
+s0_assert("SPEARMAN-POWER-SE", "spearman", "power", "ps_xy", 0, 1e-9, "identity",
+  "at the fit's own n and estimate, planning uses the fit's own SE",
+  bquote(local({ f <- .(.sp_fit("Hawkins")); z <- atanh(f$.estimate) / f$.z_se
+    k <- qt(.975, 118); q <- power(f, n = 120)$power
+    q - (pnorm(z - k) + pnorm(-z - k)) })))
+s0_assert("POWER-CURVE", "eta", "power", "ps_xy", 0, 1e-12, "identity",
+  "the curve is power() at each n, and it prints",
+  quote(local({ f <- corr_eta(fx("ps_xy")[, 1], fx("ps_xy")[, 2])
+    k <- power_curve(f, n_seq = c(20L, 40L), r1 = .4)
+    utils::capture.output(print(k))
+    sum(abs(k$power - c(power(f, n = 20, r1 = .4)$power, power(f, n = 40, r1 = .4)$power))) })))
+s0_assert("POWER-SCALE-ARG", "pearson", "power", "ps_xy", 0, 1e-12, "identity",
+  "naming the default scale changes nothing; it stopped with an error until 0.32.20",
+  quote(local({ f <- corr_pearson(fx("ps_xy")[, 1], fx("ps_xy")[, 2])
+    power(f, n = 30, r1 = .3)$power - power(f, n = 30, r1 = .3, scale = "Fisher")$power })))
+
+# Covariance of several estimates on the same subjects.
+s0_assert("VCOV-LIST", "tau_b", "vcov", "ps_xy", 0, 1e-9, "identity",
+  "gives back each SE, and the SE of the paired difference",
+  quote(local({ x <- fx("ps_xy")[, 1]; y <- fx("ps_xy")[, 2]; z <- y + sin(seq_along(x))
+    L <- list(a = corr_tau_b(x, y), b = corr_tau_b(x, z)); V <- vcov_profile(L)
+    abs(sqrt(V[1, 1]) - L$a$.se) + abs(sqrt(V[2, 2]) - L$b$.se) +
+      abs(sqrt(V[1, 1] + V[2, 2] - 2 * V[1, 2]) -
+            compare(L$a, L$b, design = "paired")$.se) })))
+tr_fixture("mcc_strata", local({ m <- matrix(c(40, 9, 3, 8, 30, 11, 2, 7, 50), 3, byrow = TRUE)
+  data.frame(t = factor(rep(row(m), m)), p = factor(rep(col(m), m))) }))
+s0_assert("VCOV-STRATA", "mcc", "vcov", "mcc_strata", 0, 0.01, "independent",
+  "largest gap between the one-vs-all correlations and their jackknife values",
+  quote(local({ d <- fx("mcc_strata")
+    e <- function(d) vapply(1:3, function(k) cor(d$t == k, d$p == k), 0)
+    J <- t(vapply(seq_len(nrow(d)), function(i) e(d[-i, ]), numeric(3)))
+    V <- vcov(breakdown(corr_mcc(d, "t", "p"), type = "one_vs_all"))
+    max(abs(cov2cor(V) - cor(J))) })))
+
+
+## == [0.32.22] tests against a non-zero value, two SEs (B-98) =================
+
+tr_fixture("nt_tab", matrix(c(30, 9, 4, 8, 22, 7, 3, 10, 27), 3, byrow = TRUE))
+.nt_xy <- quote({ m <- fx("nt_tab"); x <- rep(row(m), m); y <- rep(col(m), m) })
+# Tested at its own estimate, the SE is the one in the fit.
+for (.q in list(c("tau_b", "corr_tau_b"), c("somers_d", "corr_somers_d"),
+                c("gk_gamma", "corr_gk_gamma"), c("spearman", "corr_spearman"))) s0_assert(
+  paste0("NULL-SE-AT-EST-", .q[1]), .q[1], "se", "nt_tab", 0, 1e-7, "identity",
+  "testing the estimate itself gives the fit's own SE",
+  bquote(local({ .(.nt_xy); f <- .(as.name(.q[2]))(x, y)
+    test(f, null = f$.estimate, null_test = "score")$se - f$.se })))
+# Rebuilt from whole fits of a reweighted table: numerical influence, own root search.
+.nt_ref <- function(fit, null) { P <- fx("nt_tab") / sum(fx("nt_tab"))
+  v <- function(P) fit(P)$.estimate
+  h <- vapply(1:9, function(k) { u <- d <- P; u[k] <- u[k] + 1e-5; d[k] <- d[k] - 1e-5
+    (v(u / sum(u)) - v(d / sum(d))) / 2e-5 }, 0)
+  g <- function(l) { Q <- P * exp(l * h); Q / sum(Q) }
+  fit(g(uniroot(function(l) v(g(l)) - null, c(-5, 5), tol = 1e-10)$root))$.se }
+.nt_fit <- list(mcc = quote(function(P) corr_mcc(conf_mat = P, n = 120, warn = FALSE)),
+                kappa = quote(function(P) corr_kappa(tab = P, n = 120)))
+for (.m in names(.nt_fit)) for (.v in c(.3, .7)) s0_assert(
+  paste0("NULL-SE-REFIT-", .m, "-", .v), .m, "se", "nt_tab",
+  .nt_ref(eval(.nt_fit[[.m]]), .v) * sqrt(120 / 119), 2e-5, "independent",
+  "SE of a fit to the table reweighted until the measure has the tested value",
+  bquote(test((.(.nt_fit[[.m]]))(fx("nt_tab") / 120), null = .(.v), null_test = "score")$se))
+s0_assert("NULL-TEST-WALD", "tau_b", "p_value", "nt_tab", 0, 1e-12, "identity",
+  "null_test = 'Wald' is the Fisher z test used until 0.32.21",
+  bquote(local({ .(.nt_xy); f <- corr_tau_b(x, y)
+    test(f, null = .3, null_test = "Wald")$p_value -
+      2 * pnorm(-abs(atanh(f$.estimate) - atanh(.3)) / f$.z_se) })))
+s0_assert("NULL-TEST-BOTH", "spearman", "p_value", "nt_tab", 0, 1e-12, "identity",
+  "the default reports the larger p-value of the two",
+  bquote(local({ .(.nt_xy); f <- corr_spearman(x, y)
+    sum(vapply(c(-.2, .2, .4, .7, .85), function(v) { p <- function(k)
+      test(f, null = v, null_test = k)$p_value
+      abs(test(f, null = v)$p_value - max(p("score"), p("Wald"))) }, 0)) })))
+s0_assert("NULL-TEST-GAMMA", "gk_gamma", "p_value", "nt_tab", 0, 1e-12, "identity",
+  "gamma keeps the Wald test by default",
+  bquote(local({ .(.nt_xy); f <- corr_gk_gamma(x, y)
+    test(f, null = .4)$p_value - test(f, null = .4, null_test = "Wald")$p_value })))
+s0_assert("NULL-TEST-ZERO-SAME", "<all>", "p_value", "nt_tab", 0, 1e-12, "identity",
+  "the default test against 0 is still the p-value in the fit",
+  bquote(local({ .(.nt_xy); d <- data.frame(x = factor(x), y = factor(y))
+    L <- list(corr_tau_b(x, y), corr_tau_c(x, y), corr_somers_d(x, y), corr_gk_gamma(x, y),
+              corr_spearman(x, y), corr_mcc(d, "x", "y"), corr_kappa(d, "x", "y"))
+    max(vapply(L, function(f) abs(test(f)$p_value - f$.p_value), 0)) })))
+s0_assert("NULL-TEST-PERFECT", "tau_b", "p_value", "nt_tab", 1, 1e-12, "identity",
+  "a perfect sample can be tested against a value below 1",
+  quote(local({ p <- test(corr_tau_b(1:20, 1:20), null = .9)$p_value
+    as.numeric(is.finite(p) && p > 0 && p < 1) })))

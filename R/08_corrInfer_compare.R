@@ -70,9 +70,8 @@
     #   (a) \u0394 = V1-V2 \u2208 (-1,1) for all (0,1) measures \u2014 atanh is always valid
     #   (b) logit(\u0394) is UNDEFINED when \u0394 \u2264 0 (i.e. when V1 \u2264 V2) \u2014 breaks half
     #       of all possible comparisons
-    #   (c) The "logit combination" (log-OR) is available via transform="logit"
-    #       explicitly when the user wants a CI for logit(V1)-logit(V2) rather
-    #       than for the raw difference V1-V2
+    #   (c) transform="logit" builds the interval from each estimate's own logit
+    #       interval; see .indep_delta_logit()
     if (support == "(-1,1)") return("MT")
     "atanh"    # (0,1) differences live in (-1,1) \u2192 atanh is natural and safe
 }
@@ -86,9 +85,8 @@
 #'   logit(x): log(x/(1\u2212x)),       range (0,1)  \u2192 (\u2212\u221e,\u221e), f'= 1/(x(1\u2212x))
 #'   none    : identity
 #'
-#' For "logit" transform, the function expects the difference to be expressed
-#' on the logit scale already (via .indep_delta_logit), so z_logit_diff and
-#' the logit z_se are passed via the ci_from_method list.
+#' For "logit", the interval and the logit z and SE come from .indep_delta_logit(),
+#' passed in ci_from_method.
 #'
 #' @param estimate   Raw-scale difference r1 - r2 (or V1 - V2)
 #' @param se         Raw-scale SE (may be NA for Zou/logit paths)
@@ -130,15 +128,16 @@
     #   of the raw difference would be undefined)
     if (transform == "logit") {
         if (!is.null(ci_from_method) && !is.null(ci_from_method$.z_logit_diff)) {
-            # -- Full logit combination path (independent delta method) -----
-            z_ldiff <- ci_from_method$.z_logit_diff
-            lz_se   <- ci_from_method$.lz_se
-            expit   <- function(x) 1 / (1 + exp(-x))
+            # -- Logit combination path (independent delta method) -----------
+            # [0.32.21] B-132. The interval is for the raw difference, built in
+            # .indep_delta_logit(). Until 0.32.20 this returned expit() of the log
+            # odds ratio, which is not on the scale of the difference.
+            lz_se <- ci_from_method$.lz_se
             return(list(
-                ci_lower        = expit(z_ldiff - za2 * lz_se),
-                ci_upper        = expit(z_ldiff + za2 * lz_se),
+                ci_lower        = ci_from_method$ci_lower,
+                ci_upper        = ci_from_method$ci_upper,
                 z_se            = lz_se,
-                p_value         = p_fn(z_ldiff, lz_se),
+                p_value         = p_fn(ci_from_method$.z_logit_diff, lz_se),
                 transform_used  = "logit"
             ))
         }
@@ -155,8 +154,7 @@
         } else {
             message(
                 ".apply_diff_transform: logit combination path unavailable ",
-                "(e.g. paired design); promoting transform='logit' to 'atanh'.",
-                call. = FALSE
+                "(e.g. paired design); promoting transform='logit' to 'atanh'."
             )
         }
         transform <- "atanh"   # fall through to atanh branch below
@@ -551,56 +549,38 @@
 
 ## == #6  Independent paths =====================================================
 
-#' Logit combination for independent (0,1)-bounded measures
+#' Logit scale for the difference of two independent (0,1)-bounded measures
 #'
-#' Analogous to the Fisher z combination for (-1,1) measures. Instead of
-#' combining atanh z-scores, this combines logit z-scores:
-#'   z_logit_diff = logit(V1) - logit(V2)  [= log odds ratio]
-#'   SE_logit     = sqrt(z_se1^2 + z_se2^2)
-#'   CI via expit(z_logit_diff \u00b1 za2 \u00b7 SE_logit)
+#' [0.32.21] B-132. The test is of logit(V1) - logit(V2) = 0, which is the same
+#' hypothesis as V1 = V2. The interval is for V1 - V2: each estimate gets its own
+#' interval on the logit scale, and the two are combined as in Zou (2007), with
+#' correlation 0. So it always contains V1 - V2 and stays inside (-1, 1).
 #'
-#' IMPORTANT: the CI is for logit(V1)-logit(V2) = log OR, NOT for V1-V2.
-#' For a CI on the raw difference, use transform = "atanh" explicitly
-#' (valid since V1-V2 \u2208 (-1,1) for (0,1)-bounded measures).
-#'
-#' @return Named list compatible with .compare_two() dispatch. Also stores
-#'   .z_logit_diff and .lz_se for use by .apply_diff_transform("logit").
+#' @return Named list compatible with .compare_two() dispatch, or NULL when an
+#'   estimate is at 0 or 1, where the logit does not exist.
 #' @noRd
 .indep_delta_logit <- function(fit1, fit2, alpha, ha) {
-    V1 <- fit1$.estimate;  V2 <- fit2$.estimate
-    delta  <- V1 - V2
+    V  <- c(fit1$.estimate, fit2$.estimate)
+    if (anyNA(V) || any(V <= 0 | V >= 1)) return(NULL)
+    se <- c(.z_se_to_raw(fit1), .z_se_to_raw(fit2))   # raw scale, whatever was stored
+    if (anyNA(se)) return(NULL)
+    lse <- se / (V * (1 - V))
+    lz  <- stats::qlogis(V)
+    cut <- stats::qt(1 - alpha / 2, c(fit1$.t_df %||% Inf, fit2$.t_df %||% Inf))
+    lo  <- stats::plogis(lz - cut * lse)
+    hi  <- stats::plogis(lz + cut * lse)
+    d   <- V[1] - V[2]
 
-    if (is.na(fit1$.z_se) || is.na(fit2$.z_se))
-        stop("Logit combination: .z_se (logit SE) not stored in one or both fits.\n",
-             "  Refit with default method (logit CI requires stored .z_se).",
-             call. = FALSE)
-
-    # Combine logit z-scores in quadrature (valid for independent samples)
-    lz_se    <- sqrt(fit1$.z_se^2 + fit2$.z_se^2)
-    z_ldiff  <- log(V1/(1-V1)) - log(V2/(1-V2))   # = log odds ratio
-    expit    <- function(x) 1 / (1 + exp(-x))
-
-    # Raw SE (for p-value and fallback)
-    SE1_raw  <- fit1$.z_se * V1 * (1 - V1)  # SE_V = z_se * V(1-V)
-    SE2_raw  <- fit2$.z_se * V2 * (1 - V2)
-    SE_raw   <- sqrt(SE1_raw^2 + SE2_raw^2)
-
-    za2 <- qnorm(1 - alpha / 2)
-    p   <- switch(ha,
-        "two-sided" = 2 * pnorm(-abs(z_ldiff) / lz_se),
-        "greater"   = pnorm( z_ldiff / lz_se, lower.tail = FALSE),
-        "less"      = pnorm( z_ldiff / lz_se, lower.tail = TRUE))
-
-    list(estimate       = delta,        # raw diff (for context)
-         se             = SE_raw,
-         z_se           = lz_se,        # logit-combined SE
-         p_value        = p,
-         ci_lower       = expit(z_ldiff - za2 * lz_se),
-         ci_upper       = expit(z_ldiff + za2 * lz_se),
+    list(estimate       = d,
+         se             = sqrt(sum(se^2)),
+         z_se           = sqrt(sum(lse^2)),
+         p_value        = NA_real_,                   # set in .apply_diff_transform()
+         ci_lower       = d - sqrt((V[1] - lo[1])^2 + (hi[2] - V[2])^2),
+         ci_upper       = d + sqrt((hi[1] - V[1])^2 + (V[2] - lo[2])^2),
          corr12         = 0,
          method         = "delta",
-         .z_logit_diff  = z_ldiff,
-         .lz_se         = lz_se)
+         .z_logit_diff  = lz[1] - lz[2],
+         .lz_se         = sqrt(sum(lse^2)))
 }
 
 #' Independent delta: raw-scale SE from atanh z_se via Jacobian inversion
@@ -811,6 +791,11 @@
     design_eff    <- .resolve_design(fit1, fit2, design)
     method_eff    <- .resolve_method(fit1, fit2, method, design_eff)
     transform_eff <- .resolve_compare_transform(fit1$.measure, transform, design_eff)
+    # [0.32.21] B-132. A measure that can be negative has no logit.
+    if (transform_eff == "logit" && (identical(fit1$.measure, "brier") ||
+                                     .measure_support(fit1$.measure) != "(0,1)"))
+        stop("compare(): transform = 'logit' needs a measure between 0 and 1, and '",
+             fit1$.measure, "' is not one. Use transform = 'auto'.", call. = FALSE)
 
     # -- Paired dispatch -------------------------------------------------------
     if (design_eff == "paired") {
@@ -858,9 +843,11 @@
         }
 
         # Route (0,1) measures with logit transform to the logit-combination path
-        if (transform_eff == "logit" && method_eff == "delta") {
-            res <- .indep_delta_logit(fit1, fit2, alpha, ha)
-        } else {
+        # Until 0.32.20 the logit was used only with method = "delta"; any other
+        # method ignored it and still reported transform = "logit".
+        res <- if (transform_eff == "logit")
+            .indep_delta_logit(fit1, fit2, alpha, ha)
+        if (is.null(res)) {                     # other scales, or an estimate at 0 or 1
             res <- switch(method_eff,
                 delta   = .indep_delta  (fit1, fit2, alpha, ha),
                 Zou     = .indep_Zou    (fit1, fit2, alpha, ha),
@@ -876,7 +863,7 @@
     # Zou CI: derived from stored individual bounds; cannot be re-derived from SE.
     #   Preserve Zou bounds, but update p_value if transform demands different scale.
     # Logit: CI already built in .indep_delta_logit(); .apply_diff_transform()
-    #   will find .z_logit_diff and construct the expit CI.
+    #   keeps that interval and takes the p-value from .z_logit_diff.
     # All other methods: apply .apply_diff_transform() to override raw-scale CI.
     df_eff <- res$df %||% if (design_eff == "independent") .welch_df(fit1, fit2) else Inf
     tr <- NULL  # populated below unless Zou (which has its own CI)

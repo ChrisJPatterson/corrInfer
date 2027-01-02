@@ -218,8 +218,10 @@
 #' at n = 20 with 80\% of both variables at one value, the default interval covered as
 #' little as 88\%.
 #'
-#' \code{power()} and \code{size()} plan with the \code{"BW"} formula, whichever method
-#' was fitted.
+#' \code{power()} and \code{size()} plan with the method that was fitted. After a
+#' \code{"Hawkins"} fit, the usual case, they use the variance seen in the data; a small
+#' pilot gives a rough plan. Fit with \code{method = "BW"} to plan for normal data
+#' without ties. Both used the \code{"BW"} or Pearson formula until 0.32.20.
 #'
 #' @param x       Numeric vector, or column name when data is supplied
 #' @param y       Numeric vector, or column name when data is supplied
@@ -528,7 +530,7 @@ power.corr_fit <- function(x, n = NULL, r0 = 0, r1 = NULL, alpha = NULL,
                             scale = c("auto","atanh","none"),
                             ha    = c("two-sided", "greater", "less"),
                             ...) {
-    scale     <- match.arg(scale)
+    scale     <- match.arg(scale, c("Fisher","simple"))
     ha        <- match.arg(ha)
     alpha_use <- alpha %||% x$.alpha %||% 0.05
     r1_use    <- r1    %||% x$.estimate
@@ -674,7 +676,7 @@ power.corr_fit <- function(x, n = NULL, r0 = 0, r1 = NULL, alpha = NULL,
 size.corr_fit <- function(x, power = 0.80, r0 = 0, r1 = NULL, alpha = NULL,
                            scale = c("auto","atanh","none"),
                            ha    = c("two-sided", "greater", "less"), ...) {
-    scale     <- match.arg(scale)
+    scale     <- match.arg(scale, c("Fisher","simple"))
     ha        <- match.arg(ha)
     alpha_use <- alpha %||% x$.alpha %||% 0.05
     r1_use    <- r1    %||% x$.estimate

@@ -571,7 +571,7 @@ power.corr_fit <- function(x, n = NULL, r0 = 0, r1 = NULL, alpha = NULL,
                             scale = NULL,
                             ha    = c("two-sided","greater","less"),
                             ...) {
-    scale     <- match.arg(scale)
+    scale     <- match.arg(scale, c("Fisher","simple"))
     ha        <- match.arg(ha)
     alpha_use <- alpha %||% x$.alpha %||% 0.05
     r1_use    <- r1    %||% x$.estimate
@@ -646,7 +646,7 @@ power.corr_fit <- function(x, n = NULL, r0 = 0, r1 = NULL, alpha = NULL,
 size.corr_fit <- function(x, power=0.80, r0=0, r1=NULL, alpha=NULL,
                            scale = NULL,
                            ha=c("two-sided","greater","less"), ...) {
-    scale     <- match.arg(scale)
+    scale     <- match.arg(scale, c("Fisher","simple"))
     ha        <- match.arg(ha)
     alpha_use <- alpha %||% x$.alpha %||% 0.05
     r1_use    <- r1    %||% x$.estimate
@@ -1203,6 +1203,7 @@ corr_tau_c <- function(x,
         .data_hash = data_hash
     )
     fit$.r      <- r;     fit$.c_col <- c_col;  fit$.m <- m
+    fit$.xv     <- xv;    fit$.yv    <- yv       # [0.32.22] for test(null = )
     fit$.margins <- .obs_margins(xv, yv)   # [0.32.2] planning input for power()/size()
     fit$.C      <- ts$C;  fit$.D     <- ts$D
     fit$.tau_a  <- (ts$C - ts$D) / ts$n_pairs   # reference: Kendall's \u03c4_a

@@ -415,6 +415,7 @@ size_mcc <- function(conf_mat_prop, power = 0.80, MCC_null = 0,
 power_curve <- function(x, n_seq = NULL, r0 = 0, r1 = NULL,
                          alpha = 0.05, scale = "Fisher",
                          ha = "two-sided") {
+    own_scale <- missing(scale);  own_r0 <- missing(r0)   # then power() decides
     ha    <- match.arg(ha,    c("two-sided","greater","less"))
     scale <- match.arg(scale, c("Fisher","simple"))
 
@@ -436,27 +437,19 @@ power_curve <- function(x, n_seq = NULL, r0 = 0, r1 = NULL,
             .compute_power_from_V(V, n, r0, r1_use, alpha, scale, ha)
         measure <- "mcc"; vsrc <- "exact"
     } else {
-        # corr_fit path
-        r1_use <- r1 %||% x$.estimate
+        # [0.32.21] B-181. The curve is power() at each n, for every measure. Until
+        # 0.32.20 most measures got a generic Fisher z here, whatever power() used.
+        args <- list(x, alpha = alpha, ha = ha)
+        if (!own_r0)      args$r0    <- r0
+        if (!is.null(r1)) args$r1    <- r1
+        if (!own_scale)   args$scale <- scale
+        at_n    <- function(n) do.call(power, c(args, list(n = n)))
+        first   <- at_n(n_seq[1L])
+        pwr_fn  <- function(n) at_n(n)$power
         measure <- x$.measure %||% "unknown"
-        V_ex <- if (isTRUE(measure == "mcc")) .mcc_var_from_fit(x) else NULL
-
-        if (isTRUE(measure %in% .TAU_FAMILY)) {
-            # [0.32.2] Same arithmetic as power(); this used a generic Fisher z.
-            pwr_fn <- function(n)
-                power.corr_fit(x, n = n, r0 = r0, r1 = r1_use, alpha = alpha,
-                               ha = ha)$power
-            vsrc <- power.corr_fit(x, n = n_seq[1L], r0 = r0, r1 = r1_use,
-                                   alpha = alpha, ha = ha)$variance_src
-        } else if (!is.null(V_ex) && is.finite(V_ex)) {
-            pwr_fn <- function(n)
-                .compute_power_from_V(V_ex, n, r0, r1_use, alpha, scale, ha)
-            vsrc <- "exact"
-        } else {
-            pwr_fn <- function(n)
-                .compute_power_Fisher(r0, r1_use, n, alpha, ha)
-            vsrc <- "Fisher_z_approx"
-        }
+        vsrc    <- first$variance_src %||% "unknown"
+        r0      <- first$r0 %||% r0
+        r1_use  <- first$r1 %||% r1 %||% x$.estimate
     }
 
     pwr_vec <- vapply(n_seq, pwr_fn, numeric(1L))
@@ -531,7 +524,8 @@ print.corr_power_curve <- function(x, ...) {
     cat(sprintf("  Variance src    : %s\n", attr(x, "variance_src")))
     cat(sprintf("  (showing %d of %d points)\n", min(10L, nrow(x)), nrow(x)))
     idx <- unique(round(seq(1L, nrow(x), length.out = min(10L, nrow(x)))))
-    print(x[idx, ], row.names = FALSE, digits = 4)
+    # [0.32.21] as a plain data frame: printing the subset called this method again
+    print(data.frame(n = x$n[idx], power = x$power[idx]), row.names = FALSE, digits = 4)
     invisible(x)
 }
 

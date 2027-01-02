@@ -538,7 +538,7 @@ corr_eta <- function(y, grp, data=NULL, alpha=0.05,
     power.corr_fit <- function(x, n=NULL, r0=0, r1=NULL, alpha=NULL,
                                 scale = NULL,
                                 ha=c("two-sided","greater","less"), ...) {
-        scale <- match.arg(scale);  ha <- match.arg(ha)
+        scale <- match.arg(scale, c("Fisher","simple"));  ha <- match.arg(ha)
         alpha_use <- alpha %||% x$.alpha %||% 0.05
 
         if (!isTRUE(x$.measure == "eta_sq"))
@@ -582,7 +582,7 @@ corr_eta <- function(y, grp, data=NULL, alpha=0.05,
     size.corr_fit <- function(x, power=0.80, r0=0, r1=NULL, alpha=NULL,
                                scale = NULL,
                                ha=c("two-sided","greater","less"), ...) {
-        scale <- match.arg(scale);  ha <- match.arg(ha)
+        scale <- match.arg(scale, c("Fisher","simple"));  ha <- match.arg(ha)
         alpha_use <- alpha %||% x$.alpha %||% 0.05
 
         if (!isTRUE(x$.measure == "eta_sq"))
